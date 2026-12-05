@@ -1,0 +1,1112 @@
+// AMEN — audio engine.
+// Four looped stems ("rings") share one transport. Each ring is a looping bed
+// plus scheduled one-shots; the 16-step articulation grid and the hold-to-
+// damage macros are both just automation and one-shots on top of that bed.
+
+import { PARTS, MACROS, STUTTER_RATES, BPM_MIN, BPM_MAX, clamp, mod } from './session.js';
+
+export const LOOKAHEAD = 0.1; // s of pattern scheduling horizon
+export const TICK_MS = 25; // scheduler interval
+export const BIN = 64; // envelope bin, frames
+export const SRC_BPM = 160; // native tempo of the source break
+
+const MACRO_HORIZON = 0.04; // s — macros react faster than the pattern
+const HIDDEN_HORIZON = 1.5; // s — background tabs throttle timers to 1 Hz
+const STEPS_PER_BAR = 16;
+const SRC_BARS = 4;
+// The source file is 7.875 s: one beat of lead-in, four bars at 160 BPM, then
+// a cymbal tail. The loop is bars 1-4, with the tail folded back onto the head.
+const LOOP_START = 0.3937; // s — first sample of the downbeat
+const LOOP_SECONDS = 6.0; // 64 sixteenths at 160 BPM
+const TAIL_FADE = 0.05; // s — fade the folded tail so the file end never clicks
+const ENV_BINS = 8192; // 524 288 frames ≈ 11.9 s of envelope history
+const ENV_MASK = ENV_BINS - 1;
+const STEM_BASE = new URL('../assets/audio/amen_dayvmen_hihat/stems/', import.meta.url).href;
+const WORKLET_BASE = new URL('./worklets/', import.meta.url).href;
+
+const chain = (...nodes) => {
+  for (let i = 0; i < nodes.length - 1; i++) if (nodes[i] && nodes[i + 1]) nodes[i].connect(nodes[i + 1]);
+};
+
+/** Trim the lead-in, keep four bars, fold the tail onto the head. */
+function makeLoopBuffer(ctx, raw) {
+  const sr = raw.sampleRate;
+  const n = raw.length;
+  const s = Math.round(LOOP_START * sr);
+  const len = Math.round(LOOP_SECONDS * sr);
+  const fade = Math.round(TAIL_FADE * sr);
+  const out = ctx.createBuffer(raw.numberOfChannels, len, sr);
+  for (let ch = 0; ch < raw.numberOfChannels; ch++) {
+    const x = raw.getChannelData(ch);
+    const y = out.getChannelData(ch);
+    for (let i = 0; i < len && s + i < n; i++) y[i] = x[s + i];
+    const tail = n - (s + len);
+    for (let i = 0; i < tail && i < len; i++) {
+      const g = i > tail - fade ? (tail - i) / fade : 1;
+      y[i] += x[s + len + i] * g;
+    }
+  }
+  return out;
+}
+
+function reverseBuffer(ctx, buf) {
+  const out = ctx.createBuffer(buf.numberOfChannels, buf.length, buf.sampleRate);
+  for (let ch = 0; ch < buf.numberOfChannels; ch++) {
+    const x = buf.getChannelData(ch);
+    const y = out.getChannelData(ch);
+    for (let i = 0, n = x.length; i < n; i++) y[i] = x[n - 1 - i];
+  }
+  return out;
+}
+
+/** Min/max envelope of the mono mix, one bin per BIN frames. */
+function buildScore(buf) {
+  const n = buf.length;
+  const bins = Math.ceil(n / BIN);
+  const min = new Float32Array(bins);
+  const max = new Float32Array(bins);
+  const chans = [];
+  for (let c = 0; c < buf.numberOfChannels; c++) chans.push(buf.getChannelData(c));
+  let peak = 0;
+  for (let b = 0; b < bins; b++) {
+    let lo = 0;
+    let hi = 0;
+    const i1 = Math.min(n, (b + 1) * BIN);
+    for (let i = b * BIN; i < i1; i++) {
+      let v = 0;
+      for (const ch of chans) v += ch[i];
+      v /= chans.length;
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+    }
+    min[b] = lo;
+    max[b] = hi;
+    const a = Math.max(-lo, hi);
+    if (a > peak) peak = a;
+  }
+  return { min, max, bins, peak, frames: n, sr: buf.sampleRate };
+}
+
+/** Transparent below 0.85, then a soft knee that tops out at 0.98. Input range ±4. */
+function softClipCurve() {
+  const N = 8193;
+  const c = new Float32Array(N);
+  for (let i = 0; i < N; i++) {
+    const x = (i / (N - 1)) * 2 - 1;
+    const v = x * 4;
+    const a = Math.abs(v);
+    const y = a <= 0.85 ? a : 0.85 + 0.13 * Math.tanh((a - 0.85) / 0.13);
+    c[i] = Math.sign(v) * y;
+  }
+  return c;
+}
+
+export class Engine {
+  constructor(session, opts = {}) {
+    this.session = session;
+    this.ctx = opts.ctx || null;
+    this.offline = !!opts.ctx;
+    this.handlers = new Map();
+    this.ready = false;
+    this.playing = false;
+    this.tape = null;
+    this.focus = 'all';
+    this.macroHeld = Object.fromEntries(MACROS.map((m) => [m, false]));
+    this.buf = { fwd: {}, rev: {} };
+    this.score = {};
+    this.nodes = {};
+    this.rt = Object.fromEntries(PARTS.map((p) => [p, { retrig: null, gate: null, revTail: null }]));
+    this.shots = [];
+    this.beds = new Set();
+    this.pendingSwitch = new Set();
+    this.rec = { active: false, stopping: false, chunks: [], frames: 0, start: 0, duration: 0, timer: null, mr: null, dest: null };
+    this.take = null;
+    this.takeCount = 0;
+    this.takeSrc = null;
+    this.envMin = {};
+    this.envMax = {};
+    this.envStamp = {};
+    this.envHead = {};
+    this.level = {};
+    for (const p of PARTS) {
+      this.envMin[p] = new Float32Array(ENV_BINS);
+      this.envMax[p] = new Float32Array(ENV_BINS);
+      this.envStamp[p] = new Int32Array(ENV_BINS).fill(-1);
+      this.envHead[p] = -1;
+      this.level[p] = 0;
+    }
+    this.hasWorklet = false;
+    this.timer = null;
+    this.meterBuf = new Float32Array(2048);
+    this.driveCurves = new Map();
+    this.t0 = 0;
+    this.pos0 = 0;
+    this.rate = 1;
+  }
+
+  on(type, fn) {
+    if (!this.handlers.has(type)) this.handlers.set(type, new Set());
+    this.handlers.get(type).add(fn);
+    return () => this.handlers.get(type).delete(fn);
+  }
+
+  emit(type, detail) {
+    const set = this.handlers.get(type);
+    if (set) for (const fn of set) fn(detail);
+    const any = this.handlers.get('*');
+    if (any) for (const fn of any) fn(type, detail);
+  }
+
+  // ------------------------------------------------------------------ setup
+
+  async init(onProgress = () => {}) {
+    if (!this.ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      try {
+        this.ctx = new AC({ latencyHint: 'interactive', sampleRate: 44100 });
+      } catch {
+        this.ctx = new AC({ latencyHint: 'interactive' });
+      }
+    }
+    const c = this.ctx;
+    this.sr = c.sampleRate;
+    this.hasWorklet = !this.offline && !!c.audioWorklet;
+    if (this.hasWorklet) {
+      try {
+        await Promise.all(['bitcrush', 'recorder', 'tap'].map((n) => c.audioWorklet.addModule(WORKLET_BASE + n + '.js')));
+      } catch (err) {
+        console.warn('[amen] AudioWorklet unavailable, running without worklets:', err);
+        this.hasWorklet = false;
+      }
+    }
+    let done = 0;
+    await Promise.all(
+      PARTS.map(async (p) => {
+        const raw = await this.loadStem(p);
+        this.buf.fwd[p] = makeLoopBuffer(c, raw);
+        this.buf.rev[p] = reverseBuffer(c, this.buf.fwd[p]);
+        this.score[p] = buildScore(this.buf.fwd[p]);
+        onProgress(++done / PARTS.length);
+      }),
+    );
+    this.srcDur = this.buf.fwd.kick.duration;
+    this.barBuf = this.srcDur / SRC_BARS;
+    this.stepBuf = this.barBuf / STEPS_PER_BAR;
+    this.build();
+    this.syncFromSession();
+    this.ready = true;
+  }
+
+  loadStem(p) {
+    return fetch(STEM_BASE + p + '.wav')
+      .then((r) => {
+        if (!r.ok) throw new Error(p + '.wav: HTTP ' + r.status);
+        return r.arrayBuffer();
+      })
+      .then(
+        (ab) =>
+          new Promise((resolve, reject) => {
+            const pr = this.ctx.decodeAudioData(ab, resolve, reject);
+            if (pr && pr.catch) pr.catch(reject);
+          }),
+      );
+  }
+
+  makeCrush() {
+    if (!this.hasWorklet) return null;
+    return new AudioWorkletNode(this.ctx, 'amen-bitcrush', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2] });
+  }
+
+  build() {
+    const c = this.ctx;
+    const G = (v = 1) => {
+      const g = c.createGain();
+      g.gain.value = v;
+      return g;
+    };
+    this.bus = G();
+    this.masterCrush = this.makeCrush();
+    this.masterCrushParam = this.masterCrush ? this.masterCrush.parameters.get('amount') : null;
+    this.masterGain = G(0.8);
+    this.limiter = c.createDynamicsCompressor();
+    this.limiter.threshold.value = -7;
+    this.limiter.knee.value = 5;
+    this.limiter.ratio.value = 14;
+    this.limiter.attack.value = 0.002;
+    this.limiter.release.value = 0.09;
+    this.postGain = G(1);
+    this.clipIn = G(0.25);
+    this.clip = c.createWaveShaper();
+    this.clip.curve = softClipCurve();
+    this.tapeGain = G(1);
+    this.analyser = c.createAnalyser();
+    this.analyser.fftSize = 2048;
+    this.out = G(1);
+    chain(this.bus, this.masterCrush || G(), this.masterGain, this.limiter, this.postGain, this.clipIn, this.clip, this.tapeGain, this.analyser, this.out, c.destination);
+
+    for (const p of PARTS) {
+      const n = {};
+      n.fxIn = G();
+      n.filter = c.createBiquadFilter();
+      n.filter.type = 'lowpass';
+      n.filter.frequency.value = 20000;
+      n.filter.Q.value = 0.7;
+      n.drive = c.createWaveShaper();
+      n.crush = this.makeCrush();
+      n.crushParam = n.crush ? n.crush.parameters.get('amount') : null;
+      n.chop = G();
+      n.fader = G();
+      n.pan = c.createStereoPanner ? c.createStereoPanner() : null;
+      n.chan = G();
+      n.bedGate = G();
+      n.macroGate = G();
+      n.shotBus = G();
+      n.bed = null;
+      chain(n.bedGate, n.macroGate, n.fxIn);
+      chain(n.shotBus, n.macroGate);
+      chain(n.fxIn, n.filter, n.drive, n.crush || G(), n.chop, n.fader, n.pan || G(), n.chan, this.bus);
+      this.nodes[p] = n;
+    }
+
+    if (this.hasWorklet) {
+      this.tap = new AudioWorkletNode(c, 'amen-tap', {
+        numberOfInputs: PARTS.length,
+        numberOfOutputs: 1,
+        outputChannelCount: [1],
+        channelCount: 1,
+        channelCountMode: 'explicit',
+        channelInterpretation: 'speakers',
+      });
+      PARTS.forEach((p, i) => this.nodes[p].chan.connect(this.tap, 0, i));
+      const sink = G(0);
+      chain(this.tap, sink, c.destination);
+      this.tap.port.onmessage = (e) => this.ingest(e.data);
+
+      this.recorder = new AudioWorkletNode(c, 'amen-recorder', {
+        numberOfInputs: 1,
+        numberOfOutputs: 1,
+        outputChannelCount: [1],
+        channelCount: 2,
+        channelCountMode: 'explicit',
+        channelInterpretation: 'speakers',
+      });
+      const rsink = G(0);
+      chain(this.tapeGain, this.recorder, rsink, c.destination);
+      this.recorder.port.onmessage = (e) => this.onRecorderMessage(e.data);
+    }
+  }
+
+  // --------------------------------------------------------------- session
+
+  refreshTiming() {
+    const s = this.session;
+    this.stepsPerLoop = STEPS_PER_BAR * s.loopBars;
+    this.loopBuf = this.barBuf * s.loopBars;
+    this.rate = s.bpm / SRC_BPM;
+    this.stepDurReal = 60 / s.bpm / 4;
+    this.swingDelay = (s.swing / 100) * this.stepDurReal;
+    this.sliced = s.swing > 0;
+  }
+
+  syncFromSession() {
+    if (!this.nodes.kick) return;
+    this.refreshTiming();
+    for (const p of PARTS) this.applyPart(p);
+    this.updateAudibility();
+    this.masterGain.gain.setTargetAtTime(this.session.master, this.ctx.currentTime, 0.015);
+  }
+
+  driveCurve(amount) {
+    const key = Math.round(amount * 48);
+    let c = this.driveCurves.get(key);
+    if (!c) {
+      const N = 2049;
+      c = new Float32Array(N);
+      const a = key / 48;
+      const g = 1 + 8 * a;
+      const w = Math.min(1, a * 8);
+      const norm = Math.tanh(g);
+      for (let i = 0; i < N; i++) {
+        const x = (i / (N - 1)) * 2 - 1;
+        c[i] = x * (1 - w) + (Math.tanh(g * x) / norm) * w;
+      }
+      this.driveCurves.set(key, c);
+    }
+    return c;
+  }
+
+  static cutoffHz(part) {
+    return part.filterType === 'hp' ? 20 * Math.pow(1000, 1 - part.filter) : 20 * Math.pow(1000, part.filter);
+  }
+
+  applyPart(p) {
+    const s = this.session.parts[p];
+    const n = this.nodes[p];
+    const now = this.ctx.currentTime;
+    const tc = 0.012;
+    const type = s.filterType === 'hp' ? 'highpass' : 'lowpass';
+    if (n.filter.type !== type) n.filter.type = type;
+    n.filter.frequency.setTargetAtTime(clamp(Engine.cutoffHz(s), 20, 20000), now, tc);
+    const curve = s.drive > 0.004 ? this.driveCurve(s.drive) : null;
+    if (n.drive.curve !== curve) {
+      n.drive.curve = curve;
+      n.drive.oversample = curve ? '2x' : 'none';
+    }
+    if (n.crush && n.crushParam && !(this.macroHeld.bitcrush && this.focus === p)) n.crushParam.setTargetAtTime(s.bitcrush, now, tc);
+    n.fader.gain.setTargetAtTime(s.gainDb <= -59.5 ? 0 : Math.pow(10, s.gainDb / 20), now, tc);
+    if (n.pan) n.pan.pan.setTargetAtTime(clamp(s.pan, -1, 1), now, tc);
+  }
+
+  audible(p) {
+    const s = this.session.parts;
+    const anySolo = PARTS.some((q) => s[q].solo);
+    return !s[p].mute && (!anySolo || s[p].solo);
+  }
+
+  updateAudibility() {
+    const now = this.ctx.currentTime;
+    for (const p of PARTS) this.nodes[p].chan.gain.setTargetAtTime(this.audible(p) ? 1 : 0, now, 0.0015);
+  }
+
+  setBpm(bpm) {
+    this.session.bpm = clamp(Math.round(bpm), BPM_MIN, BPM_MAX);
+    if (this.playing && !this.tape) {
+      const now = this.ctx.currentTime;
+      const pos = this.posAt(now);
+      this.refreshTiming();
+      this.pos0 = pos;
+      this.t0 = now;
+      for (const b of this.beds) b.src.playbackRate.setValueAtTime(this.rate, now);
+    } else {
+      this.refreshTiming();
+    }
+  }
+
+  setSwing(swing) {
+    this.session.swing = clamp(Math.round(swing), 0, 60);
+    this.refreshTiming();
+    if (this.playing && !this.tape) for (const p of PARTS) this.patternChanged(p);
+  }
+
+  setLoopBars(bars) {
+    this.session.loopBars = bars;
+    this.refreshTiming();
+    for (const b of this.beds) b.src.loopEnd = this.loopBuf;
+  }
+
+  setMaster(v) {
+    this.session.master = clamp(v, 0, 1);
+    this.masterGain.gain.setTargetAtTime(this.session.master, this.ctx.currentTime, 0.015);
+  }
+
+  setPart(p, key, value) {
+    this.session.parts[p][key] = value;
+    if (key === 'mute' || key === 'solo') this.updateAudibility();
+    else this.applyPart(p);
+    if (key === 'reverse' && this.playing) {
+      if (this.tape) this.pendingSwitch.add(p);
+      else this.switchBed(p);
+    }
+  }
+
+  setFocus(f) {
+    this.focus = f;
+    this.emit('focus', f);
+  }
+
+  setOutputMuted(muted) {
+    this.out.gain.value = muted ? 0 : 1;
+  }
+
+  // ------------------------------------------------------------- transport
+
+  baseBuf(p) {
+    return this.session.parts[p].reverse ? this.buf.rev[p] : this.buf.fwd[p];
+  }
+
+  otherBuf(p) {
+    return this.session.parts[p].reverse ? this.buf.fwd[p] : this.buf.rev[p];
+  }
+
+  heardTime() {
+    return Math.max(0, this.ctx.currentTime - (this.ctx.outputLatency || 0));
+  }
+
+  /** Position in loop-buffer seconds. Monotonic; loop position is pos % loopBuf. */
+  posAt(t) {
+    if (this.tape) {
+      const tp = this.tape;
+      const tau = clamp(t - tp.t, 0, tp.dur);
+      if (tp.phase === 'down') return tp.pos + tp.rate * (tau - (tau * tau) / (2 * tp.dur));
+      return tp.pos + this.rate * ((tau * tau) / (2 * tp.dur));
+    }
+    return this.pos0 + (t - this.t0) * this.rate;
+  }
+
+  position() {
+    return this.playing ? this.posAt(this.heardTime()) : 0;
+  }
+
+  locate(pos) {
+    const k = Math.floor(mod(pos, this.loopBuf) / this.stepBuf + 1e-9);
+    const step = k % STEPS_PER_BAR;
+    return { k, bar: Math.floor(k / STEPS_PER_BAR), beat: Math.floor(step / 4), step };
+  }
+
+  /** Context time at which absolute step n starts (odd steps are swung). */
+  stepTime(n) {
+    const base = this.t0 + (n * this.stepBuf - this.pos0) / this.rate;
+    return n & 1 ? base + this.swingDelay : base;
+  }
+
+  startBed(p, when, offset, fadeIn) {
+    const c = this.ctx;
+    const n = this.nodes[p];
+    const src = c.createBufferSource();
+    src.buffer = this.baseBuf(p);
+    src.loop = true;
+    src.loopStart = 0;
+    src.loopEnd = this.loopBuf;
+    src.playbackRate.value = this.rate;
+    const fade = c.createGain();
+    if (fadeIn) {
+      fade.gain.setValueAtTime(0, when);
+      fade.gain.linearRampToValueAtTime(1, when + 0.003);
+    }
+    chain(src, fade, n.bedGate);
+    src.start(when, mod(offset, this.loopBuf));
+    const bed = { src, fade, part: p };
+    n.bed = bed;
+    this.beds.add(bed);
+    src.onended = () => {
+      this.beds.delete(bed);
+      fade.disconnect();
+      if (n.bed === bed) n.bed = null;
+    };
+  }
+
+  switchBed(p) {
+    const n = this.nodes[p];
+    const old = n.bed;
+    if (!old) return;
+    const now = this.ctx.currentTime;
+    const when = now + 0.006;
+    const offset = this.posAt(when);
+    old.fade.gain.cancelScheduledValues(now);
+    old.fade.gain.setTargetAtTime(0, now, 0.0012);
+    try {
+      old.src.stop(when + 0.008);
+    } catch {
+      /* already stopped */
+    }
+    this.startBed(p, when, offset, true);
+  }
+
+  play() {
+    if (!this.ready) return;
+    if (this.playing) {
+      if (this.tape && this.tape.phase === 'down') this.tapeStart();
+      return;
+    }
+    const now = this.ctx.currentTime;
+    const t = now + 0.05;
+    this.refreshTiming();
+    this.tape = null;
+    this.pendingSwitch.clear();
+    this.pos0 = 0;
+    this.t0 = t;
+    this.nextStep = 0;
+    this.playing = true;
+    for (const p of PARTS) {
+      const n = this.nodes[p];
+      const init = (g, v) => {
+        g.cancelScheduledValues(0);
+        g.setValueAtTime(v, 0);
+      };
+      init(n.bedGate.gain, this.sliced ? 0 : 1);
+      init(n.macroGate.gain, 1);
+      init(n.chop.gain, 1);
+      this.startBed(p, t, 0, false);
+    }
+    this.tapeGain.gain.cancelScheduledValues(0);
+    this.tapeGain.gain.setValueAtTime(1, 0);
+    if (!this.offline) {
+      this.timer = setInterval(() => this.tick(), TICK_MS);
+      this.tick();
+    }
+    this.emit('transport', { playing: true });
+  }
+
+  stop() {
+    if (!this.playing) return;
+    const now = this.ctx.currentTime;
+    this.playing = false;
+    this.tape = null;
+    this.pendingSwitch.clear();
+    clearInterval(this.timer);
+    this.timer = null;
+    for (const m of MACROS) if (this.macroHeld[m]) this.macroUp(m, true);
+    for (const p of PARTS) {
+      const n = this.nodes[p];
+      for (const g of [n.bedGate.gain, n.macroGate.gain, n.chop.gain]) {
+        g.cancelScheduledValues(now);
+        g.setTargetAtTime(0, now, 0.003);
+      }
+      const bed = n.bed;
+      if (bed) {
+        bed.fade.gain.cancelScheduledValues(now);
+        bed.fade.gain.setTargetAtTime(0, now, 0.003);
+        try {
+          bed.src.stop(now + 0.03);
+        } catch {
+          /* already stopped */
+        }
+        n.bed = null;
+      }
+    }
+    this.killShots(now, 'all', true);
+    this.tapeGain.gain.cancelScheduledValues(now);
+    this.tapeGain.gain.setTargetAtTime(1, now, 0.004);
+    this.emit('transport', { playing: false });
+  }
+
+  // -------------------------------------------------------------- one-shots
+
+  /** Schedule one slice of a stem. Never clicks: 0.5 ms in, release at the end. */
+  shot(p, buf, offset, len, t, rel = 0.003, dest = null, macro = false) {
+    const c = this.ctx;
+    const now = c.currentTime;
+    const late = Math.max(0, now + 0.0015 - t);
+    const start = t + late;
+    offset += late * this.rate;
+    len -= late * this.rate;
+    if (len <= 0.0008 || offset < 0 || offset >= buf.duration) return null;
+    const src = c.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = this.rate;
+    const g = c.createGain();
+    const atk = 0.0005;
+    const end = start + len / this.rate;
+    const r = Math.min(rel, Math.max(0.0004, (end - start) * 0.5));
+    g.gain.setValueAtTime(0, start);
+    g.gain.linearRampToValueAtTime(1, start + atk);
+    g.gain.setValueAtTime(1, Math.max(start + atk, end - r));
+    g.gain.linearRampToValueAtTime(0, end);
+    chain(src, g, dest || this.nodes[p].shotBus);
+    src.start(start, offset);
+    src.stop(end + 0.002);
+    const rec = { src, g, start, part: p, macro };
+    this.shots.push(rec);
+    src.onended = () => {
+      const i = this.shots.indexOf(rec);
+      if (i >= 0) this.shots.splice(i, 1);
+      g.disconnect();
+    };
+    return rec;
+  }
+
+  /** Retrigger the first 1/sub of a slice, sub times. */
+  stutter(p, buf, pos, sub, durReal, t, dest = null) {
+    const subDur = durReal / sub;
+    const len = subDur * this.rate;
+    for (let i = 0; i < sub; i++) this.shot(p, buf, pos, len, t + i * subDur, 0.002, dest, !!dest);
+  }
+
+  killShots(now, part = 'all', playing = false, macroOnly = false) {
+    for (let i = this.shots.length - 1; i >= 0; i--) {
+      const s = this.shots[i];
+      if (part !== 'all' && s.part !== part) continue;
+      if (macroOnly && !s.macro) continue;
+      if (!playing && s.start < now) continue;
+      if (s.start >= now) {
+        try {
+          s.src.stop();
+        } catch {
+          /* never started */
+        }
+        s.g.disconnect();
+      } else {
+        s.g.gain.cancelScheduledValues(now);
+        s.g.gain.setTargetAtTime(0, now, 0.002);
+        try {
+          s.src.stop(now + 0.012);
+        } catch {
+          /* already stopped */
+        }
+      }
+      this.shots.splice(i, 1);
+    }
+  }
+
+  // -------------------------------------------------------------- scheduler
+
+  tick() {
+    if (!this.playing) return;
+    const now = this.ctx.currentTime;
+    if (this.tape) {
+      if (this.tape.phase === 'up' && now >= this.tape.t + this.tape.dur) {
+        this.tape = null;
+        this.resyncSteps(now);
+        this.emit('tape', { phase: null });
+        for (const p of this.pendingSwitch) this.switchBed(p);
+        this.pendingSwitch.clear();
+      } else {
+        return;
+      }
+    }
+    try {
+      const hidden = typeof document !== 'undefined' && document.hidden;
+      const horizon = now + (hidden ? HIDDEN_HORIZON : LOOKAHEAD);
+      this.pumpPattern(now, horizon);
+      this.pumpMacros(now, now + (hidden ? HIDDEN_HORIZON : MACRO_HORIZON));
+    } catch (err) {
+      console.error('[amen] scheduler:', err);
+    }
+  }
+
+  /** Schedule every step that starts before horizon. Safe to call with a huge horizon. */
+  pumpPattern(now, horizon) {
+    if (this.stepTime(this.nextStep) < now - 0.25) this.resyncSteps(now);
+    let guard = 0;
+    while (guard++ < 4096) {
+      const t = this.stepTime(this.nextStep);
+      if (t >= horizon) break;
+      if (t >= now - 0.02) for (const p of PARTS) this.scheduleStep(p, this.nextStep, t);
+      this.nextStep++;
+    }
+  }
+
+  scheduleStep(p, n, t) {
+    const k = mod(n, this.stepsPerLoop);
+    const state = this.session.pattern[p][k % STEPS_PER_BAR];
+    const pos = k * this.stepBuf;
+    const durReal = this.stepTime(n + 1) - t;
+    const len = Math.min(this.stepBuf, durReal * this.rate);
+    const g = this.nodes[p].bedGate.gain;
+    const base = this.baseBuf(p);
+    const sub = STUTTER_RATES[this.session.parts[p].stutter | 0];
+    if (this.sliced) {
+      // Swing engages the razor: every step is a slice, the bed stays shut.
+      if (state === 'on') this.shot(p, base, pos, len, t);
+      else if (state === 'rev') this.shot(p, this.otherBuf(p), this.srcDur - pos - this.stepBuf, len, t);
+      else if (state === 'stut') this.stutter(p, base, pos, sub, durReal, t);
+      return;
+    }
+    switch (state) {
+      case 'on':
+        g.setTargetAtTime(1, t - 0.003, 0.001);
+        break;
+      case 'mute':
+        g.setTargetAtTime(0, t - 0.001, 0.0007);
+        break;
+      case 'rev':
+        g.setTargetAtTime(0, t - 0.001, 0.0007);
+        this.shot(p, this.otherBuf(p), this.srcDur - pos - this.stepBuf, len, t);
+        break;
+      case 'stut':
+        g.setTargetAtTime(0, t - 0.001, 0.0007);
+        this.stutter(p, base, pos, sub, durReal, t);
+        break;
+      default:
+        break;
+    }
+  }
+
+  /** After a stall (or a tape restart): line the cursor up with the audio again. */
+  resyncSteps(now) {
+    const cur = Math.floor((this.posAt(now) - this.pos0) / this.stepBuf + 1e-9);
+    this.nextStep = cur + 1;
+    for (const p of PARTS) {
+      const g = this.nodes[p].bedGate.gain;
+      const state = this.session.pattern[p][mod(cur, this.stepsPerLoop) % STEPS_PER_BAR];
+      g.cancelScheduledValues(now);
+      g.setTargetAtTime(!this.sliced && state === 'on' ? 1 : 0, now, 0.001);
+    }
+  }
+
+  /** A cell changed: drop what was scheduled for it and redo the bar from here. */
+  patternChanged(p) {
+    if (!this.ready || !this.playing || this.tape) return;
+    const now = this.ctx.currentTime;
+    const n = this.nodes[p];
+    n.bedGate.gain.cancelScheduledValues(now);
+    this.killShots(now, p, false);
+    const cur = Math.floor((this.posAt(now) - this.pos0) / this.stepBuf + 1e-9);
+    if (this.sliced) n.bedGate.gain.setTargetAtTime(0, now, 0.0007);
+    this.scheduleStep(p, cur, this.stepTime(cur));
+    if (this.nextStep > cur + 1) this.nextStep = cur + 1;
+  }
+
+  // ----------------------------------------------------------------- macros
+
+  macroParts(type) {
+    if (type === 'tapeStop') return [];
+    return this.focus === 'all' ? PARTS.slice() : [this.focus];
+  }
+
+  setCrush(target, amount) {
+    const param = target === 'master' ? this.masterCrushParam : this.nodes[target].crushParam;
+    if (param) param.setTargetAtTime(amount, this.ctx.currentTime, 0.003);
+  }
+
+  macroDown(type) {
+    if (!this.ready || this.macroHeld[type]) return;
+    this.macroHeld[type] = true;
+    const now = this.ctx.currentTime;
+    const parts = this.macroParts(type);
+    const cfg = this.session.macro;
+    const grid = (sub) => {
+      const subDur = this.stepDurReal / sub;
+      return this.t0 + Math.ceil((now + 0.004 - this.t0) / subDur - 1e-9) * subDur;
+    };
+    if (type === 'bitcrush') {
+      this.setCrush(parts.length ? parts[0] : 'master', cfg.bitcrush);
+    } else if (type === 'tapeStop') {
+      if (this.playing) {
+        if (this.tape && this.tape.phase === 'down') this.tapeStart();
+        else if (!this.tape) this.tapeStop();
+      }
+    } else if (this.playing && !this.tape) {
+      if (type === 'roll' || type === 'stutter') {
+        for (const p of parts) {
+          const stages = type === 'roll' ? cfg.roll : [STUTTER_RATES[this.session.parts[p].stutter | 0]];
+          const sub = stages[0];
+          const tStart = grid(sub);
+          this.rt[p].retrig = { type, stages, stageDur: cfg.rollBeats * 4 * this.stepDurReal, t0: tStart, next: tStart, sub, closed: false };
+        }
+      } else if (type === 'gate') {
+        const tStart = grid(cfg.gateSub);
+        for (const p of parts) this.rt[p].gate = { sub: cfg.gateSub, duty: cfg.gateDuty, next: tStart };
+      } else if (type === 'reverseTail') {
+        for (const p of parts) {
+          if (this.rt[p].revTail) continue;
+          const n = Math.ceil(((now + 0.004 - this.t0) * this.rate) / this.stepBuf - 1e-9);
+          const t = Math.max(this.stepTime(n), now + 0.004);
+          this.rt[p].revTail = { nextBar: this.startRevTail(p, n, t) };
+        }
+      }
+    }
+    this.emit('macro', { type, down: true, parts });
+  }
+
+  macroUp(type, silent = false) {
+    if (!this.macroHeld[type]) return;
+    this.macroHeld[type] = false;
+    const now = this.ctx.currentTime;
+    if (type === 'bitcrush') {
+      this.setCrush('master', 0);
+      for (const p of PARTS) this.setCrush(p, this.session.parts[p].bitcrush);
+    } else if (type === 'roll' || type === 'stutter') {
+      for (const p of PARTS) {
+        const rg = this.rt[p].retrig;
+        if (!rg || rg.type !== type) continue;
+        this.rt[p].retrig = null;
+        this.nodes[p].macroGate.gain.setTargetAtTime(1, now, 0.001);
+        this.killShots(now, p, false, true);
+      }
+    } else if (type === 'gate') {
+      for (const p of PARTS) {
+        if (!this.rt[p].gate) continue;
+        this.rt[p].gate = null;
+        const g = this.nodes[p].chop.gain;
+        g.cancelScheduledValues(now);
+        g.setTargetAtTime(1, now, 0.001);
+      }
+    } else if (type === 'reverseTail') {
+      for (const p of PARTS) this.rt[p].revTail = null;
+    } else if (type === 'tapeStop') {
+      if (this.tape && this.tape.phase === 'down') this.tapeStart();
+    }
+    if (!silent) this.emit('macro', { type, down: false, parts: this.macroParts(type) });
+  }
+
+  releaseAll() {
+    for (const m of MACROS) this.macroUp(m);
+  }
+
+  /** Reverse the rest of the bar, landing on the bar line. Returns the bar-end time. */
+  startRevTail(p, n, t) {
+    const k = mod(n, this.stepsPerLoop);
+    const posA = k * this.stepBuf;
+    const posB = (Math.floor(k / STEPS_PER_BAR) + 1) * this.barBuf;
+    const len = posB - posA;
+    const gate = this.nodes[p].macroGate.gain;
+    this.shot(p, this.otherBuf(p), this.srcDur - posB, len, t, 0.003, this.nodes[p].fxIn, true);
+    const dur = len / this.rate;
+    gate.setTargetAtTime(0, t - 0.001, 0.0007);
+    gate.setTargetAtTime(1, t + dur - 0.003, 0.001);
+    return t + dur;
+  }
+
+  pumpMacros(now, horizon) {
+    for (const p of PARTS) {
+      const r = this.rt[p];
+      const n = this.nodes[p];
+      const rg = r.retrig;
+      if (rg) {
+        if (!rg.closed) {
+          rg.closed = true;
+          n.macroGate.gain.setTargetAtTime(0, rg.t0 - 0.001, 0.0007);
+        }
+        let guard = 0;
+        while (rg.next < horizon && guard++ < 512) {
+          let t = rg.next;
+          if (rg.stages.length > 1) {
+            const si = Math.min(rg.stages.length - 1, Math.floor((t - rg.t0) / rg.stageDur + 1e-9));
+            if (rg.stages[si] !== rg.sub) {
+              rg.sub = rg.stages[si];
+              const sd = this.stepDurReal / rg.sub;
+              t = this.t0 + Math.ceil((t - this.t0) / sd - 1e-9) * sd;
+              rg.next = t;
+            }
+          }
+          const subDur = this.stepDurReal / rg.sub;
+          const idx = Math.floor(((t - this.t0) * this.rate) / this.stepBuf + 1e-6);
+          const k = mod(idx, this.stepsPerLoop);
+          this.shot(p, this.baseBuf(p), k * this.stepBuf, this.stepBuf / rg.sub, t, 0.002, n.fxIn, true);
+          rg.next = t + subDur;
+        }
+      }
+      const gt = r.gate;
+      if (gt) {
+        const subDur = this.stepDurReal / gt.sub;
+        const g = n.chop.gain;
+        let guard = 0;
+        while (gt.next < horizon && guard++ < 512) {
+          const t = gt.next;
+          g.setTargetAtTime(1, t - 0.001, 0.0007);
+          g.setTargetAtTime(0, t + gt.duty * subDur - 0.001, 0.0007);
+          gt.next += subDur;
+        }
+      }
+      const rv = r.revTail;
+      if (rv && rv.nextBar < horizon + 0.05) {
+        const nAbs = Math.round(((rv.nextBar - this.t0) * this.rate) / this.stepBuf);
+        rv.nextBar = this.startRevTail(p, nAbs, rv.nextBar);
+      }
+    }
+  }
+
+  // ------------------------------------------------------------- tape stop
+
+  rampSources(now, from, to, dur) {
+    const all = [];
+    for (const b of this.beds) all.push(b.src);
+    for (const s of this.shots) all.push(s.src);
+    for (const src of all) {
+      const pr = src.playbackRate;
+      pr.cancelScheduledValues(now);
+      pr.setValueAtTime(from, now);
+      pr.linearRampToValueAtTime(to, now + dur);
+    }
+  }
+
+  tapeStop() {
+    const now = this.ctx.currentTime;
+    const dur = clamp(this.session.macro.tapeStop, 0.2, 0.8);
+    const pos = this.posAt(now);
+    for (const m of MACROS) if (m !== 'tapeStop' && this.macroHeld[m]) this.macroUp(m, true);
+    this.tape = { phase: 'down', t: now, dur, pos, rate: this.rate };
+    this.rampSources(now, this.rate, 0, dur);
+    const g = this.tapeGain.gain;
+    g.cancelScheduledValues(now);
+    g.setValueAtTime(1, now + dur - 0.04);
+    g.linearRampToValueAtTime(0, now + dur + 0.005);
+    this.killShots(now, 'all', false);
+    this.emit('tape', { phase: 'down' });
+  }
+
+  tapeStart() {
+    const tp = this.tape;
+    if (!tp || tp.phase !== 'down') return;
+    const now = this.ctx.currentTime;
+    const dur = 0.28;
+    const pos = tp.pos + (tp.rate * tp.dur) / 2;
+    this.tape = { phase: 'up', t: now, dur, pos, rate: this.rate };
+    this.pos0 = pos + (this.rate * dur) / 2;
+    this.t0 = now + dur;
+    this.rampSources(now, 0, this.rate, dur);
+    const g = this.tapeGain.gain;
+    g.cancelScheduledValues(now);
+    g.setTargetAtTime(1, now, 0.004);
+    this.emit('tape', { phase: 'up' });
+  }
+
+  // ---------------------------------------------------------------- display
+
+  /** Fold a tap block into the per-ring min/max envelope history. */
+  ingest({ f, ch }) {
+    for (let i = 0; i < PARTS.length; i++) {
+      const p = PARTS[i];
+      const data = ch[i];
+      const mn = this.envMin[p];
+      const mx = this.envMax[p];
+      const st = this.envStamp[p];
+      let b = f >> 6;
+      let j = b & ENV_MASK;
+      let k = 0;
+      let peak = 0;
+      const n = data.length;
+      while (k < n) {
+        const end = Math.min(n, ((b + 1) << 6) - f);
+        let lo;
+        let hi;
+        if (st[j] !== b) {
+          st[j] = b;
+          lo = 0;
+          hi = 0;
+        } else {
+          lo = mn[j];
+          hi = mx[j];
+        }
+        for (; k < end; k++) {
+          const v = data[k];
+          if (v < lo) lo = v;
+          if (v > hi) hi = v;
+          const a = v < 0 ? -v : v;
+          if (a > peak) peak = a;
+        }
+        mn[j] = lo;
+        mx[j] = hi;
+        b++;
+        j = (j + 1) & ENV_MASK;
+      }
+      this.envHead[p] = b - 1;
+      if (peak > this.level[p]) this.level[p] = peak;
+    }
+  }
+
+  /** Peak of a ring since the last call (the caller owns the decay). */
+  takeLevel(p) {
+    const v = this.level[p];
+    this.level[p] = 0;
+    return v;
+  }
+
+  readOutputPeak() {
+    this.analyser.getFloatTimeDomainData(this.meterBuf);
+    let peak = 0;
+    for (let i = 0; i < this.meterBuf.length; i++) {
+      const a = Math.abs(this.meterBuf[i]);
+      if (a > peak) peak = a;
+    }
+    return peak;
+  }
+
+  // -------------------------------------------------------------- recording
+
+  recordStart(duration = null) {
+    if (!this.ready || this.rec.active) return false;
+    const c = this.ctx;
+    this.rec = { active: true, stopping: false, chunks: [], frames: 0, start: c.currentTime, duration, timer: null, mr: null, dest: null };
+    if (this.recorder) {
+      this.recorder.port.postMessage({ cmd: 'start' });
+    } else {
+      // No AudioWorklet: fall back to MediaRecorder (WebM/Opus, or MP4 on Safari).
+      const dest = c.createMediaStreamDestination();
+      this.tapeGain.connect(dest);
+      const mr = new MediaRecorder(dest.stream);
+      const chunks = [];
+      mr.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+      mr.onstop = () => {
+        this.tapeCount++;
+        this.take = { number: this.takeCount, blob: new Blob(chunks, { type: mr.mimeType || 'audio/webm' }), sr: c.sampleRate, frames: 0, duration: c.currentTime - this.rec.start };
+        this.rec.active = false;
+        this.rec.stopping = false;
+        this.emit('record', { phase: 'done', take: this.take });
+      };
+      mr.start(250);
+      this.rec.mr = mr;
+      this.rec.dest = dest;
+    }
+    clearTimeout(this.rec.timer);
+    if (duration) this.rec.timer = setTimeout(() => this.recordStop(), duration * 1000);
+    this.emit('record', { phase: 'start', duration });
+    return true;
+  }
+
+  recordStop() {
+    if (!this.rec.active || this.rec.stopping) return;
+    clearTimeout(this.rec.timer);
+    this.rec.stopping = true;
+    if (this.recorder) this.recorder.port.postMessage({ cmd: 'stop' });
+    else if (this.rec.mr) {
+      this.rec.mr.stop();
+      this.tapeGain.disconnect(this.rec.dest);
+    }
+  }
+
+  onRecorderMessage(m) {
+    if (m.cmd === 'chunk') {
+      this.rec.chunks.push(m.l, m.r);
+      this.rec.frames += m.n;
+      this.emit('record', { phase: 'progress', frames: this.rec.frames });
+    } else if (m.cmd === 'done') {
+      this.finishTake();
+    }
+  }
+
+  finishTake() {
+    const total = this.rec.frames;
+    const L = new Float32Array(total);
+    const R = new Float32Array(total);
+    const ch = this.rec.chunks;
+    let o = 0;
+    for (let i = 0; i < ch.length; i += 2) {
+      L.set(ch[i], o);
+      R.set(ch[i + 1], o);
+      o += ch[i].length;
+    }
+    this.takeCount++;
+    this.take = { number: this.takeCount, sr: this.sr, frames: total, L, R, duration: total / this.sr };
+    this.rec.chunks = [];
+    this.rec.frames = 0;
+    this.rec.active = false;
+    this.rec.stopping = false;
+    this.emit('record', { phase: 'done', take: this.take });
+  }
+
+  playTake() {
+    if (!this.take) return false;
+    if (this.takeSrc) {
+      this.stopTake();
+      return false;
+    }
+    if (this.take.blob) return false; // fallback takes preview through the browser
+    const c = this.ctx;
+    const buf = c.createBuffer(2, this.take.frames, this.take.sr);
+    buf.getChannelData(0).set(this.take.L);
+    buf.getChannelData(1).set(this.take.R);
+    const src = c.createBufferSource();
+    src.buffer = buf;
+    const g = c.createGain();
+    chain(src, g, c.destination);
+    src.onended = () => {
+      this.takeSrc = null;
+      this.emit('take', { playing: false });
+    };
+    src.start();
+    this.takeSrc = src;
+    this.emit('take', { playing: true });
+    return true;
+  }
+
+  stopTake() {
+    if (!this.takeSrc) return;
+    const src = this.takeSrc;
+    this.takeSrc = null;
+    try {
+      src.stop();
+    } catch {
+      /* already stopped */
+    }
+    this.emit('take', { playing: false });
+  }
+
+  /** Offline rendering helper (tests): schedule the whole session up front. */
+  renderOffline(seconds) {
+    this.play();
+    this.pumpPattern(0, seconds);
+    return this.ctx.startRendering();
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "name": "AMEN — Vector Break Instrument",
+  "short_name": "AMEN",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#0b0d0f",
+  "theme_color": "#0b0d0f",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' fill='%230b0d0f'/%3E%3Cpolyline points='32,320 128,320 176,128 240,416 304,192 352,320 480,320' fill='none' stroke='%23ff5a1f' stroke-width='28'/%3E%3C/svg%3E",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

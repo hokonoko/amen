@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>AMEN offline render harness</title></head>
+<body>
+<p id="result">PENDING</p>
+<script type="module">
+import { Engine } from '../src/engine.js';
+import { defaultSession, PARTS } from '../src/session.js';
+
+const SR = 44100;
+const out = {};
+
+function stats(buf) {
+  const L = buf.getChannelData(0);
+  const R = buf.numberOfChannels > 1 ? buf.getChannelData(1) : L;
+  let peak = 0;
+  let peakIdx = 0;
+  let sum = 0;
+  let nan = 0;
+  for (let i = 0; i < L.length; i++) {
+    const a = Math.abs(L[i]);
+    if (Number.isNaN(a)) nan++;
+    if (a > peak) { peak = a; peakIdx = i; }
+    sum += L[i] * L[i];
+  }
+  let onset = -1;
+  const thr = Math.max(0.02, peak * 0.1);
+  for (let i = 0; i < L.length; i++) {
+    if (Math.abs(L[i]) > thr) { onset = i / SR; break; }
+  }
+  return { peak, peakTime: peakIdx / SR, rms: Math.sqrt(sum / L.length), nan, onset, frames: L.length, L };
+}
+
+async function render(seconds, mutate, hooks) {
+  const ctx = new OfflineAudioContext(2, SR * seconds, SR);
+  const sess = defaultSession();
+  if (mutate) mutate(sess);
+  const eng = new Engine(sess, { ctx });
+  await eng.init(() => {});
+  eng.play();
+  if (hooks) hooks(eng);
+  eng.pumpPattern(ctx.currentTime, seconds);
+  const buf = await ctx.startRendering();
+  return stats(buf);
+}
+
+function corr(a, b) {
+  const n = Math.min(a.L.length, b.L.length);
+  let sa = 0, sb = 0, sab = 0;
+  for (let i = 0; i < n; i++) { sa += a.L[i] * a.L[i]; sb += b.L[i] * b.L[i]; sab += a.L[i] * b.L[i]; }
+  return sab / Math.sqrt(sa * sb || 1e-12);
+}
+
+try {
+  const plain = {};
+  for (const p of PARTS) {
+    plain[p] = await render(2.4, (s) => { for (const q of PARTS) s.parts[q].solo = q === p; });
+  }
+  const full = await render(2.4, null);
+
+  const swungGhost = await render(2.4, (s) => {
+    for (const q of PARTS) s.parts[q].solo = q === 'ghost';
+    s.swing = 60;
+  });
+
+  const revSnare = await render(2.4, (s) => {
+    for (const q of PARTS) s.parts[q].solo = q === 'snare';
+    s.parts.snare.reverse = true;
+  });
+
+  const roll = await render(2.4, (s) => {
+    for (const q of PARTS) s.parts[q].solo = q === 'snare';
+    s.focus = 'snare';
+  }, (eng) => {
+    eng.macroDown('roll');
+    eng.pumpMacros(0, 2.4);
+  });
+
+  const tape = await render(1.4, null, (eng) => {
+    eng.pumpPattern(0, 1.4);
+    eng.macroDown('tapeStop');
+  });
+  const head = tape.L.slice(0, SR * 0.3);
+  const tail = tape.L.slice(SR * 0.9);
+  const rmsOf = (ch) => { let s = 0; for (const v of ch) s += v * v; return Math.sqrt(s / ch.length); };
+
+  out.parts = {};
+  for (const p of PARTS) {
+    out.parts[p] = { peak: plain[p].peak, rms: plain[p].rms, onset: plain[p].onset, nan: plain[p].nan };
+  }
+  out.full = { peak: full.peak, rms: full.rms, nan: full.nan, frames: full.frames };
+  out.swingGhostShift = swungGhost.peakTime - plain.ghost.peakTime;
+  out.revSnareCorr = corr(revSnare, plain.snare);
+  out.revSnarePeak = revSnare.peak;
+  out.rollCorr = corr(roll, plain.snare);
+  out.rollPeak = roll.peak;
+  out.tapeHeadRms = rmsOf(head);
+  out.tapeTailRms = rmsOf(tail);
+  document.getElementById('result').textContent = 'RESULT ' + JSON.stringify(out);
+} catch (err) {
+  document.getElementById('result').textContent = 'RESULT ' + JSON.stringify({ error: String(err && err.stack || err) });
+}
+</script>
+</body>
+</html>

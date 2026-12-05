@@ -1,0 +1,15 @@
+{
+  "name": "amen",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "AMEN — a browser breakcore instrument. Four separated Amen parts you can play, damage and record.",
+  "scripts": {
+    "start": "node scripts/serve.mjs",
+    "test": "node --test tests/session.test.mjs tests/i18n.test.mjs tests/offline-render.test.mjs",
+    "test:offline": "node tests/offline-render.test.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

@@ -1,0 +1,256 @@
+// AMEN — session model: state, presets, share-link + localStorage codecs.
+
+export const PARTS = ['kick', 'snare', 'hat', 'ghost'];
+export const MACROS = ['roll', 'reverseTail', 'stutter', 'tapeStop', 'bitcrush', 'gate'];
+export const CELL_STATES = ['on', 'mute', 'rev', 'stut'];
+export const STUTTER_RATES = [4, 8, 16];
+export const BPM_MIN = 120;
+export const BPM_MAX = 300;
+export const STORAGE_KEY = 'amen.session.v1';
+
+const GAIN_MIN = -60;
+const GAIN_MAX = 18;
+
+export const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, Number.isFinite(v) ? v : lo));
+export const mod = (n, m) => ((n % m) + m) % m;
+
+function partState(gainDb) {
+  return {
+    mute: false,
+    solo: false,
+    reverse: false,
+    gainDb,
+    pan: 0,
+    filterType: 'lp',
+    filter: 1,
+    drive: 0,
+    bitcrush: 0,
+    stutter: 1,
+  };
+}
+
+export function defaultSession() {
+  return {
+    version: 1,
+    kit: 'amen_dayvmen_hihat',
+    bpm: 180,
+    swing: 0,
+    loopBars: 4,
+    master: 0.8,
+    masterCrush: 0,
+    focus: 'all',
+    parts: {
+      kick: partState(0),
+      snare: partState(0),
+      hat: partState(10),
+      ghost: partState(12),
+    },
+    pattern: Object.fromEntries(PARTS.map((p) => [p, new Array(16).fill('on')])),
+    macro: {
+      roll: [2, 4, 8, 16],
+      rollBeats: 2,
+      gateSub: 2,
+      gateDuty: 0.6,
+      bitcrush: 0.8,
+      tapeStop: 0.45,
+    },
+    recording: { duration: 30, format: 'wav' },
+  };
+}
+
+function row(...cells) {
+  const map = { o: 'on', x: 'mute', r: 'rev', s: 'stut' };
+  return cells.join('').split('').map((c) => map[c] || 'on');
+}
+
+export const PATTERN_PRESETS = {
+  straight: {
+    label: 'Straight',
+    pattern: {
+      kick: row('oooooooooooooooo'),
+      snare: row('oooooooooooooooo'),
+      hat: row('oooooooooooooooo'),
+      ghost: row('oooooooooooooooo'),
+    },
+  },
+  chop: {
+    label: 'Chop',
+    pattern: {
+      kick: row('oxoo', 'xxxx', 'oxoo', 'ooxo'),
+      snare: row('oooo', 'ooor', 'oooo', 'oorx'),
+      hat: row('oxox', 'oxox', 'oxox', 'oxox'),
+      ghost: row('oooooooo', 'ooxooxoo'),
+    },
+  },
+  rollout: {
+    label: 'Roll-out',
+    pattern: {
+      kick: row('oooo', 'oooo', 'oooo', 'ooos'),
+      snare: row('oooooooo', 'oooooooo'),
+      hat: row('ssss', 'ssss', 'ssss', 'ssss'),
+      ghost: row('oooooooo', 'ooooooos'),
+    },
+  },
+  ghosts: {
+    label: 'Ghosts',
+    pattern: {
+      kick: row('oxox', 'oxox', 'oxox', 'oxox'),
+      snare: row('xxxx', 'xxxx', 'xxxx', 'xxxx'),
+      hat: row('oooooooo', 'oooooooo'),
+      ghost: row('oooooooo', 'oooooooo'),
+    },
+  },
+  stutter: {
+    label: 'Stutter',
+    pattern: {
+      kick: row('osoosoox', 'osoosoox'),
+      snare: row('ooosoosx', 'ooosoosx'),
+      hat: row('sxsxsxsx', 'sxsxsxsx'),
+      ghost: row('ossoosso', 'ossoosso'),
+    },
+  },
+  halftime: {
+    label: 'Half-time',
+    pattern: {
+      kick: row('oxox', 'oxox', 'oxox', 'oxox'),
+      snare: row('xxxx', 'xoox', 'xxxx', 'xoox'),
+      hat: row('oooooooo', 'oooooooo'),
+      ghost: row('xxxx', 'xxxx', 'xxxx', 'xxxx'),
+    },
+  },
+  breakcore: {
+    label: 'Breakcore',
+    pattern: {
+      kick: row('oxro', 'xoox', 'roox', 'osox'),
+      snare: row('oorx', 'ooor', 'xosx', 'oorx'),
+      hat: row('sxsx', 'xsxs', 'sxsx', 'xssx'),
+      ghost: row('oosr', 'osoo', 'roos', 'osoo'),
+    },
+  },
+};
+
+export const MACRO_PRESETS = {
+  subtle: {
+    label: 'Subtle',
+    macro: { roll: [2, 4], rollBeats: 1, gateSub: 2, gateDuty: 0.8, bitcrush: 0.5, tapeStop: 0.35 },
+  },
+  warehouse: {
+    label: 'Warehouse',
+    macro: { roll: [2, 4, 8], rollBeats: 2, gateSub: 2, gateDuty: 0.6, bitcrush: 0.8, tapeStop: 0.45 },
+  },
+  gabber: {
+    label: 'Gabber',
+    macro: { roll: [4, 8, 16], rollBeats: 2, gateSub: 4, gateDuty: 0.5, bitcrush: 1, tapeStop: 0.6 },
+  },
+  idm: {
+    label: 'IDM',
+    macro: { roll: [2, 4, 8, 16, 32], rollBeats: 4, gateSub: 8, gateDuty: 0.4, bitcrush: 0.65, tapeStop: 0.3 },
+  },
+};
+
+const num = (v, dflt, lo, hi) => clamp(v === undefined || v === null ? dflt : Number(v), lo, hi);
+
+function sanitize(input) {
+  const s = defaultSession();
+  if (!input || typeof input !== 'object') return s;
+  s.bpm = Math.round(num(input.bpm, s.bpm, BPM_MIN, BPM_MAX));
+  s.swing = Math.round(num(input.swing, 0, 0, 60));
+  s.loopBars = [1, 2, 4].includes(input.loopBars) ? input.loopBars : 4;
+  s.master = num(input.master, 0.8, 0, 1);
+  s.masterCrush = num(input.masterCrush, 0, 0, 1);
+  s.focus = input.focus === 'all' || PARTS.includes(input.focus) ? input.focus : 'all';
+  for (const p of PARTS) {
+    const src = input.parts && input.parts[p];
+    if (!src) continue;
+    const t = s.parts[p];
+    t.mute = !!src.mute;
+    t.solo = !!src.solo;
+    t.reverse = !!src.reverse;
+    t.gainDb = num(src.gainDb, t.gainDb, GAIN_MIN, GAIN_MAX);
+    t.pan = num(src.pan, 0, -1, 1);
+    t.filterType = src.filterType === 'hp' ? 'hp' : 'lp';
+    t.filter = num(src.filter, 1, 0, 1);
+    t.drive = num(src.drive, 0, 0, 1);
+    t.bitcrush = num(src.bitcrush, 0, 0, 1);
+    t.stutter = [0, 1, 2].includes(src.stutter | 0) ? src.stutter | 0 : 1;
+  }
+  for (const p of PARTS) {
+    const src = input.pattern && input.pattern[p];
+    if (Array.isArray(src)) for (let i = 0; i < 16; i++) if (CELL_STATES.includes(src[i])) s.pattern[p][i] = src[i];
+  }
+  if (input.macro) {
+    const m = input.macro;
+    if (Array.isArray(m.roll) && m.roll.length) s.macro.roll = m.roll.map((v) => clamp(Math.round(v), 1, 64)).filter((v) => v > 0).slice(0, 6);
+    if (!s.macro.roll.length) s.macro.roll = [2, 4, 8, 16];
+    s.macro.rollBeats = num(m.rollBeats, 2, 0.25, 8);
+    s.macro.gateSub = clamp(Math.round(num(m.gateSub, 2, 1, 16)), 1, 16);
+    s.macro.gateDuty = num(m.gateDuty, 0.6, 0.1, 0.95);
+    s.macro.bitcrush = num(m.bitcrush, 0.8, 0, 1);
+    s.macro.tapeStop = num(m.tapeStop, 0.45, 0.2, 0.8);
+  }
+  if (input.recording) {
+    s.recording.duration = [30, 60, 0].includes(input.recording.duration) ? input.recording.duration : 30;
+    s.recording.format = 'wav';
+  }
+  return s;
+}
+
+const b64urlEncode = (bytes) => {
+  let bin = '';
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK) bin += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+};
+
+const b64urlDecode = (str) => {
+  const b64 = str.replace(/-/g, '+').replace(/_/g, '/');
+  const bin = atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4));
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+};
+
+export function encodeSession(session) {
+  const json = JSON.stringify(session);
+  return 's1.' + b64urlEncode(new TextEncoder().encode(json));
+}
+
+export function decodeSession(token) {
+  try {
+    const json = new TextDecoder().decode(b64urlDecode(token.replace(/^s1\./, '')));
+    return sanitize(JSON.parse(json));
+  } catch {
+    return null;
+  }
+}
+
+export function sessionFromHash(hash) {
+  const h = (hash || location.hash || '').replace(/^#/, '');
+  if (!h.startsWith('s1.')) return null;
+  return decodeSession(h);
+}
+
+export function serialize(session) {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(session));
+  } catch {
+    /* private mode */
+  }
+}
+
+export function deserialize() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    return raw ? sanitize(JSON.parse(raw)) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function applyPatternPreset(session, name) {
+  const p = PATTERN_PRESETS[name];
+  if (!p) return session;
+  session.pattern = structuredClone(p.pattern);
+  session.patternPreset = name;
+  return session;
+}

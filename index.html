@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>AMEN — Vector Break Instrument</title>
+<meta name="description" content="AMEN separates an Amen break into kick, snare, hat and ghost parts you can play, damage and record in the browser.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%230b0d0f'/%3E%3Cpolyline points='2,20 8,20 11,8 15,26 19,12 22,20 30,20' fill='none' stroke='%23ff5a1f' stroke-width='2.5'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="src/styles.css">
+</head>
+<body data-part-highlight="kick">
+
+<div id="startOverlay" class="overlay">
+  <div class="overlay-inner">
+    <div class="overlay-mark">AMEN</div>
+    <div class="overlay-sub" data-i18n="overlaySub">VECTOR BREAK INSTRUMENT · NO. 004</div>
+    <div class="overlay-line" data-i18n="overlayLine">One break. Four parts. No undo.</div>
+    <div class="load-track"><div id="loadBar"></div></div>
+    <div id="loadMsg" class="load-msg" data-i18n="loadingStems">LOADING STEMS…</div>
+    <button id="btnStart" class="btn-start" data-i18n="startEngine" disabled>START ENGINE</button>
+    <div class="overlay-foot" data-i18n="headphones">HEADPHONES RECOMMENDED · AUDIO STARTS ON YOUR CLICK</div>
+  </div>
+</div>
+
+<div id="app" class="app">
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-word">AMEN</div>
+      <div class="brand-sub" data-i18n="overlaySub">VECTOR BREAK INSTRUMENT</div>
+    </div>
+
+    <div class="transport">
+      <button id="btnPlay" class="tbtn tbtn-play" data-i18n-title="playStopTitle" title="Play / Stop (Space)" aria-label="Play or stop">
+        <span class="ico-play"></span>
+      </button>
+      <button id="btnStop" class="tbtn" data-i18n-title="stopTitle" title="Stop" aria-label="Stop"><span class="ico-stop"></span></button>
+      <div class="tgroup bpm-group">
+        <label class="tlabel" for="bpmNum"><span data-i18n="tempo">TEMPO</span></label>
+        <div class="bpm-row">
+          <input id="bpmNum" type="number" min="120" max="300" step="1" value="180" inputmode="numeric">
+          <span class="unit">BPM</span>
+          <button id="btnTap" class="mini-btn" data-i18n-title="tapTitle" title="Tap tempo">TAP</button>
+        </div>
+        <input id="bpmRange" type="range" min="120" max="300" step="1" value="180" aria-label="Tempo in BPM">
+      </div>
+      <div class="tgroup">
+        <label class="tlabel" for="swingRange"><span data-i18n="swing">SWING</span> <span id="swingVal" class="val">0%</span></label>
+        <input id="swingRange" type="range" min="0" max="60" step="1" value="0">
+      </div>
+      <div class="tgroup">
+        <label class="tlabel" for="loopSel"><span data-i18n="loop">LOOP</span></label>
+        <select id="loopSel" class="sel">
+          <option value="1" data-i18n="loop1">1 BAR</option>
+          <option value="2" data-i18n="loop2">2 BARS</option>
+          <option value="4" data-i18n="loop4" selected>4 BARS</option>
+        </select>
+      </div>
+      <div class="tgroup">
+        <label class="tlabel" for="masterRange"><span data-i18n="master">MASTER</span> <span id="masterVal" class="val">80%</span></label>
+        <input id="masterRange" type="range" min="0" max="100" step="1" value="80">
+      </div>
+    </div>
+
+    <div class="top-actions">
+      <button id="btnRec" class="tbtn tbtn-rec" data-i18n-title="recTitle" title="Record a one-take (audio is captured from the master output)" aria-label="Record">
+        <span class="rec-dot"></span><span class="rec-label">REC</span>
+      </button>
+      <div id="recTime" class="rec-time">0.0s</div>
+      <button id="btnShare" class="action-btn" data-i18n="share" data-i18n-title="shareTitle" title="Copy a share link with this session">SHARE</button>
+      <button id="btnSave" class="action-btn" data-i18n="save" data-i18n-title="saveTitle" title="Save session in this browser">SAVE</button>
+      <button id="btnMidi" class="action-btn" data-i18n="midi" data-i18n-title="midiTitle" title="Connect a MIDI controller">MIDI</button>
+      <select id="langSel" class="sel sel-lang" data-i18n-aria="language" aria-label="Language">
+        <option value="en">EN</option>
+        <option value="ja">日本語</option>
+      </select>
+      <button id="btnHelp" class="action-btn action-btn-square" data-i18n-title="helpTitle" title="Keyboard help">?</button>
+    </div>
+  </header>
+
+  <section class="scope-panel">
+    <div id="scopeWrap" class="scope-wrap">
+      <canvas id="scope"></canvas>
+      <div id="laneHeads" class="lane-heads"></div>
+      <div id="laneVus" class="lane-vus"></div>
+      <div class="scope-readout">
+        <span id="posReadout">BAR 1 · BEAT 1 · STEP 01</span>
+        <span id="focusReadout">FOCUS ALL PARTS</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="grid-panel">
+    <div class="grid-head">
+      <div class="grid-title"><span data-i18n="articulation">ARTICULATION</span><span class="grid-sub" data-i18n="gridSub">16 STEPS · 1 BAR · CLICK CYCLES · DRAG PAINTS</span></div>
+      <div id="barDots" class="bar-dots" data-i18n-title="barTitle" title="Current bar">
+        <span class="bar-dot"></span><span class="bar-dot"></span><span class="bar-dot"></span><span class="bar-dot"></span>
+      </div>
+      <div class="legend">
+        <span class="lg lg-on" data-i18n="legendOn">● ON</span><span class="lg lg-mute" data-i18n="legendMute">✕ MUTE</span><span class="lg lg-rev" data-i18n="legendRev">← REV</span><span class="lg lg-stut" data-i18n="legendStut">// STUT</span>
+      </div>
+    </div>
+    <div id="stepGrid" class="step-grid"></div>
+  </section>
+
+  <section class="deck">
+    <div class="deck-col macros-col">
+      <div class="deck-title"><span data-i18n="damageHold">DAMAGE — HOLD TO APPLY</span> <span id="focusTag" class="focus-tag">ALL PARTS</span></div>
+      <div id="macroPads" class="macro-pads"></div>
+      <div class="deck-note" data-i18n="macroNote">Macros hit the focused part. Pads 1–4 focus a part, 0 focuses all.</div>
+    </div>
+
+    <div class="deck-col fx-col">
+      <div class="deck-title"><span data-i18n="channel">CHANNEL</span> — <span id="fxPartName" class="fx-part-name">ALL</span></div>
+      <div id="fxPanel" class="fx-panel"></div>
+    </div>
+
+    <div class="deck-col side-col">
+      <div class="deck-title" data-i18n="presets">PRESETS</div>
+      <div class="side-row">
+        <label class="side-label" for="presetSel" data-i18n="pattern">PATTERN</label>
+        <select id="presetSel" class="sel sel-wide"></select>
+      </div>
+      <div class="side-row">
+        <label class="side-label" for="macroPresetSel" data-i18n="damage">DAMAGE</label>
+        <select id="macroPresetSel" class="sel sel-wide"></select>
+      </div>
+      <div class="deck-title deck-title-gap" data-i18n="take">TAKE</div>
+      <div class="side-row">
+        <label class="side-label" for="recDurSel" data-i18n="length">LENGTH</label>
+        <select id="recDurSel" class="sel sel-wide">
+          <option value="30" data-i18n="rec30">30 SEC</option>
+          <option value="60" data-i18n="rec60">60 SEC</option>
+          <option value="0" data-i18n="recFree">FREE (STOP MANUALLY)</option>
+        </select>
+      </div>
+      <div id="takeInfo" class="take-info" data-i18n="noTake">NO TAKE YET — PRESS REC AND PLAY.</div>
+      <div class="side-row btn-row">
+        <button id="btnPlayTake" class="action-btn" data-i18n="playTake" disabled>▶ TAKE</button>
+        <button id="btnDownload" class="action-btn" disabled>WAV ↓</button>
+      </div>
+      <div class="deck-title deck-title-gap" data-i18n="session">SESSION</div>
+      <div class="side-row btn-row">
+        <button id="btnExport" class="action-btn" data-i18n="export" title="Download session JSON">EXPORT</button>
+        <button id="btnImport" class="action-btn" data-i18n="import" title="Load session JSON">IMPORT</button>
+        <input id="importFile" type="file" accept="application/json,.json" hidden>
+      </div>
+      <div id="statusLine" class="status-line" data-i18n="statusIdle">ENGINE IDLE</div>
+    </div>
+  </section>
+
+  <footer class="footbar">
+    <span data-i18n="footLine1">AMEN / A BROWSER BREAKCORE INSTRUMENT</span>
+    <span data-i18n="footLine2">SNAPSHOT 160 BPM · LOOP RAISED TO YOUR TEMPO</span>
+    <span id="midiStatus" data-i18n="midiDisconnected">MIDI NOT CONNECTED</span>
+    <span data-i18n="footCredit">CC0: “DAYVMEN WITH HIHAT” — APOPEXIA.MUSIC (FREESOUND #82508) · STEMS: DRUMSEP (MIT)</span>
+  </footer>
+</div>
+
+<div id="helpOverlay" class="help-overlay" hidden>
+  <div class="help-card" role="dialog" aria-label="Keyboard help">
+    <div class="help-head"><span data-i18n="helpKeyboard">KEYBOARD</span> <button id="btnHelpClose" class="mini-btn" data-i18n="close">CLOSE</button></div>
+    <dl class="help-list">
+      <dt>SPACE</dt><dd data-i18n="helpPlay">Play / stop</dd>
+      <dt>1 · 2 · 3 · 4 · 0</dt><dd data-i18n="helpFocus">Focus kick / snare / hat / ghost / all parts</dd>
+      <dt>M · O · V</dt><dd data-i18n="helpFlags">Mute · solo · reverse the focused part</dd>
+      <dt>← · →</dt><dd data-i18n="helpArrows">Step the beat focus · ALT+←/→ tempo ±1</dd>
+      <dt>R · T · S · Y · B · G</dt><dd data-i18n="helpMacros">Hold: roll · reverse tail · stutter · tape stop · bitcrush · gate</dd>
+      <dt data-i18n="helpClickDt">CLICK / DRAG CELLS</dt><dd data-i18n="helpClick">Cycle ON → MUTE → REV → STUT and paint</dd>
+    </dl>
+    <div class="help-foot" data-i18n="helpFoot">MIDI: pads or notes 36–39 toggle part mutes, notes 40–45 are the six damage pads, CC 1–6 hold them too. Use MIDI LEARN in the FX panel to reassign.</div>
+  </div>
+</div>
+
+<div id="toast" class="toast" hidden></div>
+
+<script type="module" src="src/app.js"></script>
+</body>
+</html>

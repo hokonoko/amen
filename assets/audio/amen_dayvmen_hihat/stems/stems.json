@@ -1,0 +1,204 @@
+{
+  "title": "Dayvmen with Hihat",
+  "artist": "apoplexia.music",
+  "license": "CC0",
+  "source_url": "https://freesound.org/people/apoplexia.music/sounds/82508/",
+  "source_file": "dayvmen_hihat_preview.mp3",
+  "source_note": "First pass uses the Freesound HQ preview MP3 (~192 kbps). Replace with the original WAV and re-run before release.",
+  "sample_rate": 44100,
+  "duration_seconds": 7.875011,
+  "samples": 347288,
+  "drumsep": {
+    "model": "49469ca8 (DrumSep v1, inagoy/drumsep)",
+    "license": "MIT",
+    "raw_stems": [
+      "bombo",
+      "redoblante",
+      "platillos",
+      "toms"
+    ],
+    "alignment_lag_samples": -1105,
+    "reconstruction_residual_db": -30.36
+  },
+  "snare_split": {
+    "method": "onset peak velocity, valley-to-valley region",
+    "threshold_db": -16.0,
+    "floor_db": -40.0,
+    "accent_count": 10,
+    "ghost_count": 12,
+    "events": [
+      {
+        "time": 0.7663,
+        "valley_time": 0.7161,
+        "peak_db": -0.52,
+        "kind": "accent"
+      },
+      {
+        "time": 1.0681,
+        "valley_time": 1.0321,
+        "peak_db": -24.36,
+        "kind": "ghost"
+      },
+      {
+        "time": 1.2539,
+        "valley_time": 1.2301,
+        "peak_db": -26.65,
+        "kind": "ghost"
+      },
+      {
+        "time": 1.5209,
+        "valley_time": 1.467,
+        "peak_db": -1.79,
+        "kind": "accent"
+      },
+      {
+        "time": 2.0898,
+        "valley_time": 2.032,
+        "peak_db": -26.22,
+        "kind": "ghost"
+      },
+      {
+        "time": 2.1362,
+        "valley_time": 2.1195,
+        "peak_db": -27.05,
+        "kind": "ghost"
+      },
+      {
+        "time": 2.2756,
+        "valley_time": 2.2287,
+        "peak_db": -7.77,
+        "kind": "accent"
+      },
+      {
+        "time": 2.5658,
+        "valley_time": 2.5425,
+        "peak_db": -27.55,
+        "kind": "ghost"
+      },
+      {
+        "time": 2.7516,
+        "valley_time": 2.7194,
+        "peak_db": -24.46,
+        "kind": "ghost"
+      },
+      {
+        "time": 2.9373,
+        "valley_time": 2.9059,
+        "peak_db": -25.24,
+        "kind": "ghost"
+      },
+      {
+        "time": 3.0302,
+        "valley_time": 3.0101,
+        "peak_db": -9.75,
+        "kind": "accent"
+      },
+      {
+        "time": 3.3088,
+        "valley_time": 3.285,
+        "peak_db": -12.18,
+        "kind": "accent"
+      },
+      {
+        "time": 3.7732,
+        "valley_time": 3.7252,
+        "peak_db": -5.6,
+        "kind": "accent"
+      },
+      {
+        "time": 4.0635,
+        "valley_time": 4.044,
+        "peak_db": -19.72,
+        "kind": "ghost"
+      },
+      {
+        "time": 4.2493,
+        "valley_time": 4.2299,
+        "peak_db": -25.13,
+        "kind": "ghost"
+      },
+      {
+        "time": 4.7137,
+        "valley_time": 4.6554,
+        "peak_db": -7.52,
+        "kind": "accent"
+      },
+      {
+        "time": 5.0039,
+        "valley_time": 4.9763,
+        "peak_db": -23.88,
+        "kind": "ghost"
+      },
+      {
+        "time": 5.1897,
+        "valley_time": 5.1579,
+        "peak_db": -6.95,
+        "kind": "accent"
+      },
+      {
+        "time": 5.2825,
+        "valley_time": 5.2584,
+        "peak_db": -10.17,
+        "kind": "accent"
+      },
+      {
+        "time": 5.5612,
+        "valley_time": 5.5339,
+        "peak_db": -25.72,
+        "kind": "ghost"
+      },
+      {
+        "time": 5.7469,
+        "valley_time": 5.6995,
+        "peak_db": -21.88,
+        "kind": "ghost"
+      },
+      {
+        "time": 6.1997,
+        "valley_time": 6.1485,
+        "peak_db": -0.98,
+        "kind": "accent"
+      }
+    ]
+  },
+  "highpass_hz": 200.0,
+  "stems": {
+    "kick": {
+      "peak": 0.990099,
+      "peak_dbfs": -0.09,
+      "rms": 0.098944,
+      "rms_dbfs": -20.09
+    },
+    "snare": {
+      "peak": 0.990099,
+      "peak_dbfs": -0.09,
+      "rms": 0.04311,
+      "rms_dbfs": -27.31
+    },
+    "hat": {
+      "peak": 0.214033,
+      "peak_dbfs": -13.39,
+      "rms": 0.020836,
+      "rms_dbfs": -33.62
+    },
+    "ghost": {
+      "peak": 0.158031,
+      "peak_dbfs": -16.03,
+      "rms": 0.007436,
+      "rms_dbfs": -42.57
+    },
+    "toms": {
+      "peak": 0.023745,
+      "peak_dbfs": -32.49,
+      "rms": 0.001492,
+      "rms_dbfs": -56.53
+    }
+  },
+  "notes": [
+    "kick = DrumSep bombo",
+    "snare = accented hits from DrumSep redoblante",
+    "ghost = low-velocity hits from DrumSep redoblante",
+    "hat = DrumSep platillos, 200 Hz high-pass",
+    "toms is optional; it is mostly bleed on this source"
+  ]
+}
