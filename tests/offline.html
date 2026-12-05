@@ -89,7 +89,32 @@ try {
     out.parts[p] = { peak: plain[p].peak, rms: plain[p].rms, onset: plain[p].onset, nan: plain[p].nan };
   }
   out.full = { peak: full.peak, rms: full.rms, nan: full.nan, frames: full.frames };
+  const delayKick = await render(2.4, (s) => {
+    for (const q of PARTS) s.parts[q].solo = q === 'kick';
+    s.masterFx.delay.on = true;
+    s.masterFx.delay.mix = 0.5;
+    s.masterFx.delay.fb = 0.35;
+  });
+  const allFx = await render(2.4, (s) => {
+    s.masterFx.filterOn = true;
+    s.masterFx.filter = 0.85;
+    s.masterFx.driveOn = true;
+    s.masterFx.drive = 0.4;
+    s.masterFx.crushOn = true;
+    s.masterFx.crush = 0.2;
+    s.masterFx.delay.on = true;
+    s.masterFx.delay.mix = 0.3;
+    s.masterFx.reverb.on = true;
+    s.masterFx.reverb.mix = 0.3;
+    s.masterFx.chorus.on = true;
+    s.masterFx.chorus.mix = 0.4;
+    s.masterFx.phaser.on = true;
+    s.masterFx.phaser.mix = 0.5;
+  });
   out.swingGhostShift = swungGhost.peakTime - plain.ghost.peakTime;
+  out.delayCorr = corr(delayKick, plain.kick);
+  out.delayPeak = delayKick.peak;
+  out.allFx = { peak: allFx.peak, rms: allFx.rms, nan: allFx.nan };
   out.revSnareCorr = corr(revSnare, plain.snare);
   out.revSnarePeak = revSnare.peak;
   out.rollCorr = corr(roll, plain.snare);

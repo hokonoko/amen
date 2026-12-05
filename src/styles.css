@@ -122,7 +122,7 @@ button:focus-visible, select:focus-visible, input:focus-visible {
 .app {
   height: 100dvh;
   display: grid;
-  grid-template-rows: auto minmax(180px, 1fr) auto auto auto;
+  grid-template-rows: auto minmax(150px, 1fr) auto minmax(230px, 36dvh) auto;
   gap: 8px;
   padding: 8px;
 }
@@ -443,6 +443,9 @@ input[type='range']::-moz-range-thumb { width: 12px; height: 18px; background: v
   border: 1px solid var(--line);
   padding: 10px 14px 12px;
   min-width: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-2) transparent;
 }
 .deck-title {
   font-size: 9.5px;
@@ -514,6 +517,12 @@ input[type='range']::-moz-range-thumb { width: 12px; height: 18px; background: v
 .fx-label { display: flex; justify-content: space-between; font-size: 9px; letter-spacing: .24em; color: var(--dim); }
 .fx-label .fx-val { color: var(--ink); font-variant-numeric: tabular-nums; letter-spacing: .04em; }
 .fx-part-name { color: var(--ink); }
+.mf-block { border: 1px solid var(--line); padding: 6px 8px 4px; margin-bottom: 2px; }
+.mf-head { align-items: center; color: var(--ink); font-size: 10px; }
+.mf-toggle { min-height: 24px; padding: 0 10px; font-size: 9px; }
+.midi-learn { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+.learn-cell { display: flex; align-items: center; justify-content: space-between; gap: 6px; border: 1px solid var(--line); padding: 3px 4px 3px 8px; font-size: 9px; color: var(--dim); letter-spacing: .06em; }
+.learn-btn { min-height: 24px; padding: 0 8px; font-size: 9px; flex: none; }
 .fx-empty { font-size: 11px; color: var(--faint); letter-spacing: .08em; line-height: 1.55; grid-column: 1 / -1; padding: 2px 0 6px; }
 .fx-btns { display: flex; gap: 6px; flex-wrap: wrap; }
 .fx-toggle {
@@ -602,6 +611,7 @@ input[type='range']::-moz-range-thumb { width: 12px; height: 18px; background: v
 @media (max-width: 1180px) {
   body { overflow-y: auto; }
   .app { height: auto; min-height: 100dvh; grid-template-rows: auto 340px auto auto auto; }
+  .deck-col { overflow: visible; }
   .deck { grid-template-columns: 1fr 1fr; }
   .side-col { grid-column: 1 / -1; }
 }

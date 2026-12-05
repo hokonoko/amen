@@ -209,7 +209,6 @@ function buildGrid() {
         painting = true;
         paintState = next;
         applyCell(p, s, next);
-        cell.setPointerCapture && e.pointerId !== undefined && tryCapture(cell, e);
       });
       cell.addEventListener('pointerenter', () => {
         if (painting && paintState) applyCell(p, s, paintState);
@@ -220,6 +219,15 @@ function buildGrid() {
     }
     grid.appendChild(row);
   }
+  // Pointer capture (explicit on desktop, implicit on touch) retargets
+  // pointerenter away from neighbouring cells, so painting is tracked by
+  // hit-testing the pointer position instead.
+  window.addEventListener('pointermove', (e) => {
+    if (!painting || !paintState) return;
+    const el = document.elementFromPoint(e.clientX, e.clientY);
+    const cell = el && el.closest ? el.closest('.step-cell') : null;
+    if (cell) applyCell(cell.dataset.part, Number(cell.dataset.step), paintState);
+  });
   window.addEventListener('pointerup', () => { painting = false; paintState = null; });
   window.addEventListener('pointercancel', () => { painting = false; paintState = null; });
   refreshGrid();
@@ -358,45 +366,141 @@ function sliderRow(parent, label, min, max, step, get, set, format, wide) {
   return { input, val, update };
 }
 
+function mfBlock(panel, title, isOn, onToggle, fill) {
+  const block = document.createElement('div');
+  block.className = 'fx-row wide mf-block';
+  const head = document.createElement('div');
+  head.className = 'fx-label mf-head';
+  const name = document.createElement('span');
+  name.textContent = title;
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'fx-toggle mf-toggle';
+  const sync = () => {
+    const on = isOn();
+    btn.classList.toggle('on', on);
+    btn.textContent = on ? t('onWord') : t('offWord');
+  };
+  btn.addEventListener('click', () => {
+    onToggle();
+    sync();
+    markDirty();
+  });
+  sync();
+  head.appendChild(name);
+  head.appendChild(btn);
+  block.appendChild(head);
+  if (fill) fill(block);
+  panel.appendChild(block);
+}
+
+function applyMfx() {
+  if (engine.ready) engine.applyMasterFx();
+}
+
+function buildMasterFx(panel) {
+  const fx = session.masterFx;
+  const pct = (v) => Math.round(v * 100) + '%';
+
+  mfBlock(panel, t('fxFilter'), () => fx.filterOn, () => { fx.filterOn = !fx.filterOn; applyMfx(); }, (block) => {
+    const typeBtn = document.createElement('button');
+    typeBtn.type = 'button';
+    typeBtn.className = 'fx-toggle';
+    const syncT = () => { typeBtn.textContent = t('filterType') + ': ' + (fx.filterType === 'hp' ? 'HP' : 'LP'); };
+    typeBtn.addEventListener('click', () => {
+      fx.filterType = fx.filterType === 'hp' ? 'lp' : 'hp';
+      syncT();
+      applyMfx();
+      markDirty();
+    });
+    syncT();
+    block.appendChild(typeBtn);
+    sliderRow(block, t('cutoff'), 0, 1, 0.005, () => fx.filter, (v) => { fx.filter = v; applyMfx(); }, () => fmtHz(cutoffHz(fx)));
+  });
+
+  mfBlock(panel, t('drive'), () => fx.driveOn, () => { fx.driveOn = !fx.driveOn; applyMfx(); }, (block) => {
+    sliderRow(block, t('drive'), 0, 1, 0.01, () => fx.drive, (v) => { fx.drive = v; applyMfx(); }, pct);
+  });
+
+  mfBlock(panel, t('bitcrush'), () => fx.crushOn, () => { fx.crushOn = !fx.crushOn; applyMfx(); }, (block) => {
+    sliderRow(block, t('bitcrush'), 0, 1, 0.01, () => fx.crush, (v) => { fx.crush = v; applyMfx(); }, pct);
+  });
+
+  mfBlock(panel, t('fxDelay'), () => fx.delay.on, () => { fx.delay.on = !fx.delay.on; applyMfx(); }, (block) => {
+    const row = document.createElement('div');
+    row.className = 'fx-row';
+    const lab = document.createElement('div');
+    lab.className = 'fx-label';
+    lab.innerHTML = '<span>' + t('delayTime') + '</span><span class="fx-val">' + ['1/8', '3/16·', '1/4', '1/4·', '1/2'][fx.delay.div] + '</span>';
+    const sel = document.createElement('select');
+    sel.className = 'sel sel-wide';
+    ['1/8', '3/16·', '1/4', '1/4·', '1/2'].forEach((label, i) => {
+      const o = document.createElement('option');
+      o.value = String(i);
+      o.textContent = label;
+      sel.appendChild(o);
+    });
+    sel.value = String(fx.delay.div);
+    sel.addEventListener('change', () => {
+      fx.delay.div = parseInt(sel.value, 10);
+      lab.querySelector('.fx-val').textContent = ['1/8', '3/16·', '1/4', '1/4·', '1/2'][fx.delay.div];
+      applyMfx();
+      markDirty();
+    });
+    row.appendChild(lab);
+    row.appendChild(sel);
+    block.appendChild(row);
+    sliderRow(block, t('feedback'), 0, 0.85, 0.01, () => fx.delay.fb, (v) => { fx.delay.fb = v; applyMfx(); }, pct);
+    sliderRow(block, t('mix'), 0, 1, 0.01, () => fx.delay.mix, (v) => { fx.delay.mix = v; applyMfx(); }, pct);
+  });
+
+  mfBlock(panel, t('fxReverb'), () => fx.reverb.on, () => { fx.reverb.on = !fx.reverb.on; applyMfx(); }, (block) => {
+    sliderRow(block, t('size'), 0.3, 5, 0.1, () => fx.reverb.size, (v) => { fx.reverb.size = v; applyMfx(); }, (v) => v.toFixed(1) + 's');
+    sliderRow(block, t('mix'), 0, 1, 0.01, () => fx.reverb.mix, (v) => { fx.reverb.mix = v; applyMfx(); }, pct);
+  });
+
+  mfBlock(panel, t('fxChorus'), () => fx.chorus.on, () => { fx.chorus.on = !fx.chorus.on; applyMfx(); }, (block) => {
+    sliderRow(block, t('rate'), 0.05, 8, 0.05, () => fx.chorus.rate, (v) => { fx.chorus.rate = v; applyMfx(); }, (v) => v.toFixed(2) + ' Hz');
+    sliderRow(block, t('mix'), 0, 1, 0.01, () => fx.chorus.mix, (v) => { fx.chorus.mix = v; applyMfx(); }, pct);
+  });
+
+  mfBlock(panel, t('fxPhaser'), () => fx.phaser.on, () => { fx.phaser.on = !fx.phaser.on; applyMfx(); }, (block) => {
+    sliderRow(block, t('rate'), 0.02, 4, 0.02, () => fx.phaser.rate, (v) => { fx.phaser.rate = v; applyMfx(); }, (v) => v.toFixed(2) + ' Hz');
+    sliderRow(block, t('mix'), 0, 1, 0.01, () => fx.phaser.mix, (v) => { fx.phaser.mix = v; applyMfx(); }, pct);
+  });
+}
+
+function buildMidiLearn() {
+  const wrap = $('midiLearn');
+  if (!wrap) return;
+  wrap.innerHTML = '';
+  for (const m of MACRO_META) {
+    const cell = document.createElement('div');
+    cell.className = 'learn-cell';
+    const noteNum = Object.keys(midiMap.notes).find((k) => midiMap.notes[k] === m.id);
+    const ccNum = Object.keys(midiMap.cc).find((k) => midiMap.cc[k] === m.id);
+    const lab = document.createElement('span');
+    lab.textContent = m.name + ' · N' + (noteNum || '—') + ' CC' + (ccNum || '—');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'fx-toggle fx-learn learn-btn';
+    btn.textContent = t('learn');
+    btn.addEventListener('click', () => armLearn({ kind: 'macro', macro: m.id }, btn));
+    cell.appendChild(lab);
+    cell.appendChild(btn);
+    wrap.appendChild(cell);
+  }
+}
+
 function buildFxPanel() {
   const panel = $('fxPanel');
   panel.innerHTML = '';
   const focus = focusPart();
   if (!focus) {
     $('fxPartName').textContent = t('allParts');
-    const note = document.createElement('div');
-    note.className = 'fx-empty';
-    note.textContent = t('fxAllNote');
-    panel.appendChild(note);
-    sliderRow(panel, t('masterCrush'), 0, 1, 0.01,
-      () => session.masterCrush,
-      (v) => {
-        session.masterCrush = v;
-        if (engine.masterCrushParam) engine.masterCrushParam.setTargetAtTime(v, engine.ctx.currentTime, 0.01);
-      },
-      (v) => Math.round(v * 100) + '%', true);
-    // Macro learn rows.
-    for (const m of MACRO_META) {
-      const row = document.createElement('div');
-      row.className = 'fx-row wide learn-row';
-      const noteNum = Object.keys(midiMap.notes).find((k) => midiMap.notes[k] === m.id);
-      const ccNum = Object.keys(midiMap.cc).find((k) => midiMap.cc[k] === m.id);
-      const lab = document.createElement('span');
-      lab.className = 'fx-label';
-      lab.style.flex = '1';
-      lab.innerHTML = '<span>MIDI · ' + m.name + '</span><span class="fx-val">N' + (noteNum || '—') + ' · CC' + (ccNum || '—') + '</span>';
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'fx-toggle fx-learn';
-      btn.textContent = t('learn');
-      btn.addEventListener('click', () => armLearn({ kind: 'macro', macro: m.id }, btn));
-      row.appendChild(lab);
-      row.appendChild(btn);
-      panel.appendChild(row);
-    }
+    buildMasterFx(panel);
     return;
   }
-
   const p = focus;
   const s = session.parts[p];
   $('fxPartName').textContent = PART_META[p].name;
@@ -815,6 +919,7 @@ function onMidiMessage(e) {
     learnTarget = null;
     $$('.fx-learn').forEach((b) => b.classList.remove('armed'));
     buildFxPanel();
+    buildMidiLearn();
     toast(t('midiAssigned'));
     return;
   }
@@ -1146,6 +1251,7 @@ function setLangUi(lang) {
   });
   $('focusTag').textContent = focusLabel();
   $('focusReadout').textContent = t('focusIs', { label: focusLabel() });
+  buildMidiLearn();
   if (take) renderTakeInfo();
   $('posReadout').textContent = t('posReadout', { bar: 1, beat: 1, step: '01' });
   setStatus(t('languageToast'));
@@ -1155,6 +1261,7 @@ async function boot() {
   buildLaneHeads();
   buildGrid();
   buildMacros();
+  buildMidiLearn();
   fillPresets();
   wireTransport();
   wireRecording();

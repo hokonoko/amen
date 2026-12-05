@@ -29,6 +29,22 @@ function partState(gainDb) {
   };
 }
 
+function masterFxState() {
+  return {
+    filterOn: false,
+    filterType: 'lp',
+    filter: 1,
+    driveOn: false,
+    drive: 0.5,
+    crushOn: false,
+    crush: 0.8,
+    delay: { on: false, div: 1, fb: 0.35, mix: 0.3 },
+    reverb: { on: false, size: 1.8, mix: 0.3 },
+    chorus: { on: false, rate: 0.4, mix: 0.4 },
+    phaser: { on: false, rate: 0.25, mix: 0.5 },
+  };
+}
+
 export function defaultSession() {
   return {
     version: 1,
@@ -38,6 +54,7 @@ export function defaultSession() {
     loopBars: 4,
     master: 0.8,
     masterCrush: 0,
+    masterFx: masterFxState(),
     focus: 'all',
     parts: {
       kick: partState(0),
@@ -158,6 +175,45 @@ function sanitize(input) {
   s.loopBars = [1, 2, 4].includes(input.loopBars) ? input.loopBars : 4;
   s.master = num(input.master, 0.8, 0, 1);
   s.masterCrush = num(input.masterCrush, 0, 0, 1);
+  {
+    const fx = masterFxState();
+    const src = input.masterFx;
+    if (src && typeof src === 'object') {
+      fx.filterOn = !!src.filterOn;
+      fx.filterType = src.filterType === 'hp' ? 'hp' : 'lp';
+      fx.filter = num(src.filter, 1, 0, 1);
+      fx.driveOn = !!src.driveOn;
+      fx.drive = num(src.drive, 0.5, 0, 1);
+      fx.crushOn = !!src.crushOn;
+      fx.crush = num(src.crush, 0.8, 0, 1);
+      if (src.delay) {
+        fx.delay.on = !!src.delay.on;
+        fx.delay.div = [0, 1, 2, 3, 4].includes(src.delay.div | 0) ? src.delay.div | 0 : 1;
+        fx.delay.fb = num(src.delay.fb, 0.35, 0, 0.85);
+        fx.delay.mix = num(src.delay.mix, 0.3, 0, 1);
+      }
+      if (src.reverb) {
+        fx.reverb.on = !!src.reverb.on;
+        fx.reverb.size = num(src.reverb.size, 1.8, 0.3, 5);
+        fx.reverb.mix = num(src.reverb.mix, 0.3, 0, 1);
+      }
+      if (src.chorus) {
+        fx.chorus.on = !!src.chorus.on;
+        fx.chorus.rate = num(src.chorus.rate, 0.4, 0.05, 8);
+        fx.chorus.mix = num(src.chorus.mix, 0.4, 0, 1);
+      }
+      if (src.phaser) {
+        fx.phaser.on = !!src.phaser.on;
+        fx.phaser.rate = num(src.phaser.rate, 0.25, 0.02, 4);
+        fx.phaser.mix = num(src.phaser.mix, 0.5, 0, 1);
+      }
+    } else if (s.masterCrush > 0) {
+      // migrate the pre-masterFx masterCrush slider
+      fx.crushOn = true;
+      fx.crush = s.masterCrush;
+    }
+    s.masterFx = fx;
+  }
   s.focus = input.focus === 'all' || PARTS.includes(input.focus) ? input.focus : 'all';
   for (const p of PARTS) {
     const src = input.parts && input.parts[p];

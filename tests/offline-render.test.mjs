@@ -58,6 +58,9 @@ const PY_DRIVER = [
   'ok &= check("roll changes the signal", abs(data["rollCorr"]) < 0.95)',
   'ok &= check("roll still peaks", data["rollPeak"] > 0.2)',
   'ok &= check("tape stop silences the tail", data["tapeHeadRms"] > 0.01 and data["tapeTailRms"] < data["tapeHeadRms"] * 0.08)',
+  'ok &= check("master delay echoes the kick", abs(data["delayCorr"]) < 0.98 and data["delayPeak"] > 0.2)',
+  'ok &= check("all master fx together stay bounded", data["allFx"]["peak"] <= 1.0 and data["allFx"]["rms"] > 0.02)',
+  'ok &= check("all master fx render without NaN", data["allFx"]["nan"] == 0)',
   'sys.exit(0 if ok else 1)',
 ].join('\n');
 

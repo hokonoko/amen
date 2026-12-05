@@ -212,6 +212,122 @@ export class Engine {
       );
   }
 
+  buildMasterWet(c, G) {
+    // Tempo-synced feedback delay.
+    this.dlyIn = G(1);
+    this.dly = c.createDelay(2.0);
+    this.dly.delayTime.value = this.delayTimeSec();
+    this.dlyFilt = c.createBiquadFilter();
+    this.dlyFilt.type = 'lowpass';
+    this.dlyFilt.frequency.value = 2200;
+    this.dlyFb = G(0.35);
+    this.dlyWet = G(0);
+    chain(this.fxSend, this.dlyIn, this.dly);
+    chain(this.dly, this.dlyFilt, this.dlyFb, this.dlyIn);
+    chain(this.dly, this.dlyWet, this.wetSum);
+
+    // Generated-impulse reverb.
+    this.revIn = G(1);
+    this.verb = c.createConvolver();
+    this.revImpulseKey = -1;
+    this.verb.buffer = this.makeImpulse(1.8);
+    this.revWet = G(0);
+    chain(this.fxSend, this.revIn, this.verb, this.revWet, this.wetSum);
+
+    // Two-voice modulated chorus.
+    this.chIn = G(1);
+    this.chWet = G(0);
+    this.chLfos = [];
+    this.fxSend.connect(this.chIn);
+    for (let i = 0; i < 2; i++) {
+      const d = c.createDelay(0.1);
+      d.delayTime.value = 0.018 + i * 0.004;
+      const osc = c.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.value = 0.4;
+      const lg = G(0.0032);
+      osc.connect(lg);
+      lg.connect(d.delayTime);
+      osc.start();
+      this.chIn.connect(d);
+      chain(d, this.chWet);
+      this.chLfos.push({ osc, lg });
+    }
+    chain(this.chWet, this.wetSum);
+
+    // Four-stage phaser, one shared LFO.
+    this.phIn = G(1);
+    this.phWet = G(0);
+    this.phStages = [];
+    this.fxSend.connect(this.phIn);
+    let prev = this.phIn;
+    for (let i = 0; i < 4; i++) {
+      const ap = c.createBiquadFilter();
+      ap.type = 'allpass';
+      ap.frequency.value = 700;
+      ap.Q.value = 1.1;
+      chain(prev, ap);
+      prev = ap;
+      this.phStages.push(ap);
+    }
+    chain(prev, this.phWet, this.wetSum);
+    this.phLfo = c.createOscillator();
+    this.phLfo.type = 'sine';
+    this.phLfo.frequency.value = 0.25;
+    this.phLfoGain = G(380);
+    this.phLfo.connect(this.phLfoGain);
+    for (const ap of this.phStages) this.phLfoGain.connect(ap.frequency);
+    this.phLfo.start();
+  }
+
+  makeImpulse(sec) {
+    const sr = this.ctx.sampleRate;
+    const len = Math.max(1, Math.round(sr * sec));
+    const buf = this.ctx.createBuffer(2, len, sr);
+    for (let ch = 0; ch < 2; ch++) {
+      const d = buf.getChannelData(ch);
+      for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.2);
+    }
+    return buf;
+  }
+
+  delayTimeSec() {
+    const fx = this.session.masterFx;
+    const beats = [0.5, 0.75, 1, 1.5, 2][(fx && fx.delay.div | 0) || 0];
+    return Math.min(1.9, beats * (60 / this.session.bpm));
+  }
+
+  applyMasterFx() {
+    const fx = this.session.masterFx;
+    if (!fx || !this.fxSend) return;
+    const now = this.ctx.currentTime;
+    const tc = 0.02;
+    const hp = fx.filterType === 'hp';
+    this.mFilter.type = hp ? 'highpass' : 'lowpass';
+    const hz = hp ? 20 * Math.pow(1000, 1 - fx.filter) : 20 * Math.pow(1000, fx.filter);
+    this.mFilter.frequency.setTargetAtTime(fx.filterOn ? clamp(hz, 20, 20000) : hp ? 20 : 20000, now, tc);
+    const curve = fx.driveOn && fx.drive > 0.004 ? this.driveCurve(fx.drive) : null;
+    if (this.mDrive.curve !== curve) {
+      this.mDrive.curve = curve;
+      this.mDrive.oversample = curve ? '2x' : 'none';
+    }
+    this.mDriveGain.gain.setTargetAtTime(fx.driveOn ? 1 / (1 + fx.drive * 1.2) : 1, now, tc);
+    if (!(this.macroHeld.bitcrush && this.focus === 'all')) this.setCrush('master', fx.crushOn ? fx.crush : 0);
+    this.dlyWet.gain.setTargetAtTime(fx.delay.on ? fx.delay.mix : 0, now, tc);
+    this.dlyFb.gain.setTargetAtTime(clamp(fx.delay.fb, 0, 0.9), now, tc);
+    this.dly.delayTime.setTargetAtTime(this.delayTimeSec(), now, 0.03);
+    this.revWet.gain.setTargetAtTime(fx.reverb.on ? fx.reverb.mix : 0, now, tc);
+    const ikey = Math.round(fx.reverb.size * 10);
+    if (ikey !== this.revImpulseKey) {
+      this.revImpulseKey = ikey;
+      this.verb.buffer = this.makeImpulse(fx.reverb.size);
+    }
+    this.chWet.gain.setTargetAtTime(fx.chorus.on ? fx.chorus.mix * 0.7 : 0, now, tc);
+    for (const { osc } of this.chLfos) osc.frequency.setTargetAtTime(fx.chorus.rate, now, tc);
+    this.phWet.gain.setTargetAtTime(fx.phaser.on ? fx.phaser.mix : 0, now, tc);
+    this.phLfo.frequency.setTargetAtTime(fx.phaser.rate, now, tc);
+  }
+
   makeCrush() {
     if (!this.hasWorklet) return null;
     return new AudioWorkletNode(this.ctx, 'amen-bitcrush', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2] });
@@ -225,6 +341,12 @@ export class Engine {
       return g;
     };
     this.bus = G();
+    this.mFilter = c.createBiquadFilter();
+    this.mFilter.type = 'lowpass';
+    this.mFilter.frequency.value = 20000;
+    this.mFilter.Q.value = 0.7;
+    this.mDrive = c.createWaveShaper();
+    this.mDriveGain = G(1);
     this.masterCrush = this.makeCrush();
     this.masterCrushParam = this.masterCrush ? this.masterCrush.parameters.get('amount') : null;
     this.masterGain = G(0.8);
@@ -242,7 +364,11 @@ export class Engine {
     this.analyser = c.createAnalyser();
     this.analyser.fftSize = 2048;
     this.out = G(1);
-    chain(this.bus, this.masterCrush || G(), this.masterGain, this.limiter, this.postGain, this.clipIn, this.clip, this.tapeGain, this.analyser, this.out, c.destination);
+    this.fxSend = G(1); // junction: dry continues to tapeGain, wet branches tap here
+    chain(this.bus, this.mFilter, this.mDrive, this.mDriveGain, this.masterCrush || G(), this.masterGain, this.limiter, this.postGain, this.fxSend, this.clipIn, this.clip, this.tapeGain, this.analyser, this.out, c.destination);
+    this.wetSum = G(1); // all wet branches sum here, before the safety clipper
+    chain(this.wetSum, this.clipIn);
+    this.buildMasterWet(c, G);
 
     for (const p of PARTS) {
       const n = {};
@@ -306,6 +432,7 @@ export class Engine {
     this.stepDurReal = 60 / s.bpm / 4;
     this.swingDelay = (s.swing / 100) * this.stepDurReal;
     this.sliced = s.swing > 0;
+    if (this.dly) this.dly.delayTime.setTargetAtTime(this.delayTimeSec(), this.ctx ? this.ctx.currentTime : 0, 0.03);
   }
 
   syncFromSession() {
@@ -314,6 +441,7 @@ export class Engine {
     for (const p of PARTS) this.applyPart(p);
     this.updateAudibility();
     this.masterGain.gain.setTargetAtTime(this.session.master, this.ctx.currentTime, 0.015);
+    this.applyMasterFx();
   }
 
   driveCurve(amount) {
@@ -794,7 +922,7 @@ export class Engine {
     this.macroHeld[type] = false;
     const now = this.ctx.currentTime;
     if (type === 'bitcrush') {
-      this.setCrush('master', 0);
+      this.applyMasterFx();
       for (const p of PARTS) this.setCrush(p, this.session.parts[p].bitcrush);
     } else if (type === 'roll' || type === 'stutter') {
       for (const p of PARTS) {

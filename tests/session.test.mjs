@@ -59,6 +59,19 @@ test('every macro preset stays in range', () => {
   }
 });
 
+test('masterFx defaults, migration and clamping', () => {
+  const d = defaultSession();
+  assert.equal(d.masterFx.delay.on, false);
+  assert.equal(d.masterFx.reverb.size, 1.8);
+  const migrated = decodeSession(encodeSession({ masterCrush: 0.6 }));
+  assert.equal(migrated.masterFx.crushOn, true);
+  assert.equal(migrated.masterFx.crush, 0.6);
+  const clamped = decodeSession(encodeSession({ masterFx: { delay: { fb: 5, div: 9 }, chorus: { rate: 99 } } }));
+  assert.equal(clamped.masterFx.delay.fb, 0.85);
+  assert.equal(clamped.masterFx.delay.div, 1);
+  assert.equal(clamped.masterFx.chorus.rate, 8);
+});
+
 test('engine and app modules parse', () => {
   for (const f of ['src/engine.js', 'src/app.js', 'src/session.js', 'src/wav.js', 'sw.js']) {
     execFileSync(process.execPath, ['--check', f], { stdio: 'pipe' });
