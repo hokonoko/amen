@@ -385,6 +385,13 @@ input[type='range']::-moz-range-thumb { width: 12px; height: 18px; background: v
 .lg-rev { color: var(--rev); }
 .lg-stut { color: var(--stut); }
 
+.gen-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.gen-btn { min-height: 32px; padding: 0 12px; font-size: 10px; }
+.gen-slider { display: inline-flex; align-items: center; gap: 7px; font-size: 9px; letter-spacing: .2em; color: var(--dim); }
+.gen-slider input[type='range'] { width: 88px; }
+.gen-toggle { min-height: 32px; }
+.dice-btn { margin-left: auto; font-size: 14px; line-height: 1; color: var(--faint); padding: 2px 4px; }
+.dice-btn:hover { color: var(--ink); }
 .step-grid { display: grid; gap: 3px; }
 .step-row { display: grid; grid-template-columns: 168px repeat(16, 1fr); gap: 3px; align-items: stretch; }
 .step-row-label {

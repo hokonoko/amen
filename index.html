@@ -100,6 +100,16 @@
         <span class="lg lg-on" data-i18n="legendOn">● ON</span><span class="lg lg-mute" data-i18n="legendMute">✕ MUTE</span><span class="lg lg-rev" data-i18n="legendRev">← REV</span><span class="lg lg-stut" data-i18n="legendStut">// STUT</span>
       </div>
     </div>
+    <div class="gen-row">
+      <button id="btnRandom" class="action-btn gen-btn" data-i18n="randomize">RANDOMIZE</button>
+      <button id="btnMutate" class="action-btn gen-btn" data-i18n="mutate">MUTATE</button>
+      <button id="btnRush" class="action-btn gen-btn" data-i18n="rush">RUSH</button>
+      <button id="btnRandFx" class="action-btn gen-btn" data-i18n="randFx">FX DICE</button>
+      <span class="gen-slider"><label for="genDensity" data-i18n="density">DENSITY</label><input id="genDensity" type="range" min="0" max="1" step="0.01" value="0.6"></span>
+      <span class="gen-slider"><label for="genChaos" data-i18n="chaos">CHAOS</label><input id="genChaos" type="range" min="0" max="1" step="0.01" value="0.35"></span>
+      <button id="tglThrows" class="fx-toggle gen-toggle" data-i18n="throws">AUTO-THROWS</button>
+      <button id="tglPhrase" class="fx-toggle gen-toggle" data-i18n="phraseVar">PHRASE 3+1</button>
+    </div>
     <div id="stepGrid" class="step-grid"></div>
   </section>
 

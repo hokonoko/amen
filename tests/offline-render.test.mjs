@@ -61,6 +61,8 @@ const PY_DRIVER = [
   'ok &= check("master delay echoes the kick", abs(data["delayCorr"]) < 0.98 and data["delayPeak"] > 0.2)',
   'ok &= check("all master fx together stay bounded", data["allFx"]["peak"] <= 1.0 and data["allFx"]["rms"] > 0.02)',
   'ok &= check("all master fx render without NaN", data["allFx"]["nan"] == 0)',
+  'ok &= check("phrase variation leaves bar 1 untouched", data["plainBarCorr"] > 0.999)',
+  'ok &= check("phrase variation changes bar 4", abs(data["phraseBarCorr"]) < 0.98)',
   'sys.exit(0 if ok else 1)',
 ].join('\n');
 

@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import {
   defaultSession, encodeSession, decodeSession,
   PATTERN_PRESETS, MACRO_PRESETS, PARTS, CELL_STATES,
+  randomPattern, randomPartRow, mutatePattern, applyRush, randomizePartFx,
 } from '../src/session.js';
 
 test('share codec round-trips a session', () => {
@@ -70,6 +71,64 @@ test('masterFx defaults, migration and clamping', () => {
   assert.equal(clamped.masterFx.delay.fb, 0.85);
   assert.equal(clamped.masterFx.delay.div, 1);
   assert.equal(clamped.masterFx.chorus.rate, 8);
+});
+
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+test('randomPattern keeps snare anchors and stays valid at extremes', () => {
+  for (const [density, chaos] of [[0, 0], [1, 1], [0.6, 0.35]]) {
+    const pat = randomPattern(mulberry32(42), density, chaos);
+    for (const p of PARTS) {
+      assert.equal(pat[p].length, 16);
+      for (const c of pat[p]) assert.ok(CELL_STATES.includes(c), p + ':' + c);
+    }
+    assert.equal(pat.kick[0], 'on');
+    if (chaos === 0) {
+      assert.equal(pat.snare[4], 'on');
+      assert.equal(pat.snare[12], 'on');
+    }
+  }
+  const row = randomPartRow('hat', mulberry32(7), 0.5, 0.5);
+  assert.equal(row.length, 16);
+});
+
+test('mutatePattern flips are bounded and valid', () => {
+  const base = defaultSession().pattern;
+  const out = mutatePattern(base, mulberry32(3), 0);
+  for (const p of PARTS) {
+    const diffs = out[p].filter((c, i) => c !== base[p][i]).length;
+    assert.ok(diffs <= 1, p + ' diffs ' + diffs);
+    for (const c of out[p]) assert.ok(CELL_STATES.includes(c));
+  }
+  assert.notDeepEqual(base, mutatePattern(base, mulberry32(3), 1));
+});
+
+test('applyRush builds the downbeat rush shape', () => {
+  const out = applyRush(defaultSession().pattern);
+  assert.equal(out.snare[15], 'stut');
+  assert.equal(out.snare[8], 'on');
+  assert.equal(out.hat[12], 'mute');
+  assert.equal(out.ghost[15], 'stut');
+});
+
+test('randomizePartFx stays in musical ranges', () => {
+  const base = defaultSession().parts.kick;
+  for (let i = 0; i < 20; i++) {
+    const fx = randomizePartFx(base, mulberry32(i + 1));
+    assert.ok(fx.gainDb >= -4 && fx.gainDb <= 8);
+    assert.ok(fx.pan >= -0.7 && fx.pan <= 0.7);
+    assert.ok(fx.filter >= 0.3 && fx.filter <= 1);
+    assert.ok(fx.drive >= 0 && fx.drive <= 0.6);
+    assert.ok(fx.bitcrush >= 0 && fx.bitcrush <= 0.5);
+    assert.ok([0, 1, 2].includes(fx.stutter));
+  }
 });
 
 test('engine and app modules parse', () => {

@@ -72,6 +72,7 @@ export function defaultSession() {
       tapeStop: 0.45,
     },
     recording: { duration: 30, format: 'wav' },
+    gen: { density: 0.6, chaos: 0.35, throws: false, throwAmount: 0.5, phrase: false, phraseAmt: 0.6 },
   };
 }
 
@@ -133,6 +134,42 @@ export const PATTERN_PRESETS = {
       snare: row('xxxx', 'xoox', 'xxxx', 'xoox'),
       hat: row('oooooooo', 'oooooooo'),
       ghost: row('xxxx', 'xxxx', 'xxxx', 'xxxx'),
+    },
+  },
+  roller: {
+    label: 'Roller 2-Step',
+    pattern: {
+      kick: row('oxoo', 'ooxo', 'oxoo', 'xxxx'),
+      snare: row('xxxx', 'oooo', 'xxxx', 'oooo'),
+      hat: row('oooooooo', 'oooooooo'),
+      ghost: row('xxxx', 'xxxx', 'xxxx', 'xoox'),
+    },
+  },
+  suckback: {
+    label: 'Suck-Back',
+    pattern: {
+      kick: row('oxox', 'oooo', 'oxoo', 'oooo'),
+      snare: row('xxxr', 'oooo', 'xxxr', 'oooo'),
+      hat: row('oooooooo', 'oooooooo'),
+      ghost: row('xxxx', 'xxxx', 'xxxx', 'xxxs'),
+    },
+  },
+  rushfill: {
+    label: 'Snare Rush',
+    pattern: {
+      kick: row('oxoo', 'oooo', 'oxoo', 'ooxo'),
+      snare: row('xxxx', 'xoox', 'oooo', 'ooss'),
+      hat: row('oooo', 'oooo', 'oooo', 'xxxx'),
+      ghost: row('xxxx', 'xxxo', 'xxxo', 'xxxs'),
+    },
+  },
+  darkside: {
+    label: 'Darkside 94',
+    pattern: {
+      kick: row('oxxx', 'xxxx', 'oxxx', 'xxxr'),
+      snare: row('xxxx', 'oooo', 'xxxx', 'oooo'),
+      hat: row('oxox', 'oxox', 'oxox', 'oxox'),
+      ghost: row('xxxx', 'xxxx', 'xoox', 'xxxx'),
     },
   },
   breakcore: {
@@ -244,6 +281,18 @@ function sanitize(input) {
     s.macro.bitcrush = num(m.bitcrush, 0.8, 0, 1);
     s.macro.tapeStop = num(m.tapeStop, 0.45, 0.2, 0.8);
   }
+  {
+    const g = s.gen;
+    const src = input.gen;
+    if (src && typeof src === 'object') {
+      g.density = num(src.density, g.density, 0, 1);
+      g.chaos = num(src.chaos, g.chaos, 0, 1);
+      g.throws = !!src.throws;
+      g.throwAmount = num(src.throwAmount, g.throwAmount, 0, 1);
+      g.phrase = !!src.phrase;
+      g.phraseAmt = num(src.phraseAmt, g.phraseAmt, 0, 1);
+    }
+  }
   if (input.recording) {
     s.recording.duration = [30, 60, 0].includes(input.recording.duration) ? input.recording.duration : 30;
     s.recording.format = 'wav';
@@ -301,6 +350,108 @@ export function deserialize() {
   } catch {
     return null;
   }
+}
+
+
+// ------------------------------------------------------------ generators
+// Pattern generation follows the classic jungle re-sequencing grammar:
+// snares anchored on 2 & 4, kicks displaced onto off-16ths, ghosts late
+// and quiet between beats, reversed "suck-backs" landing on anchors,
+// and density rushes into the downbeat.
+
+function blankRow() {
+  return new Array(16).fill('mute');
+}
+
+function maybeRev(rng, state, chaos) {
+  return state === 'on' && rng() < chaos * 0.18 ? 'rev' : state;
+}
+
+/** One random 1-bar pattern for all four parts. rng() must return [0,1). */
+export function randomPattern(rng, density = 0.6, chaos = 0.35) {
+  const P = (p) => rng() < p;
+  const out = {};
+
+  // Snare: beats 2 & 4 anchors, ghost drags on e/a positions.
+  const snare = blankRow();
+  snare[4] = P(1 - chaos * 0.3) ? 'on' : 'mute';
+  snare[12] = P(1 - chaos * 0.3) ? 'on' : 'mute';
+  for (const s of [2, 3, 6, 7, 10, 11, 14, 15]) if (P(density * 0.45)) snare[s] = maybeRev(rng, 'on', chaos);
+  if (snare[4] === 'on' && P(chaos * 0.7)) snare[3] = 'rev'; // suck-back into beat 2
+  if (P(density * 0.5)) snare[15] = 'stut'; // rush into the downbeat
+  out.snare = snare;
+
+  // Kick: beat 1 anchor, displaced kicks on the "and" of beats.
+  const kick = blankRow();
+  kick[0] = 'on';
+  for (const s of [2, 6, 10, 14]) if (P(density * 0.55)) kick[s] = maybeRev(rng, 'on', chaos);
+  for (const s of [3, 7, 11, 15]) if (P(density * 0.3 * (0.4 + chaos))) kick[s] = 'on';
+  if (P(density * 0.3)) kick[8] = 'on';
+  if (P(chaos * 0.3)) kick[15] = 'rev';
+  out.kick = kick;
+
+  // Hat: the carrier — mostly continuous, density controls the gaps.
+  const hat = blankRow();
+  for (let s = 0; s < 16; s++) {
+    if (P(0.5 + 0.5 * density)) hat[s] = P(chaos * 0.12) ? 'stut' : 'on';
+  }
+  out.hat = hat;
+
+  // Ghost: sparse low snares, pickup into the downbeat.
+  const ghost = blankRow();
+  for (const s of [5, 7, 11, 13, 15]) if (P(density * 0.42)) ghost[s] = 'on';
+  if (P(density * 0.35)) ghost[14] = P(chaos * 0.5) ? 'stut' : 'on';
+  out.ghost = ghost;
+
+  return out;
+}
+
+/** Randomize one part row only, keeping the others. */
+export function randomPartRow(part, rng, density = 0.6, chaos = 0.35) {
+  return randomPattern(rng, density, chaos)[part];
+}
+
+/** Small random edits to an existing pattern ("variation bar" moves). */
+export function mutatePattern(pattern, rng, amount = 0.5) {
+  const out = {};
+  for (const p of PARTS) {
+    const row = pattern[p].slice();
+    const flips = 1 + Math.round(amount * 5);
+    for (let i = 0; i < flips; i++) {
+      const s = Math.floor(rng() * 16);
+      const r = rng();
+      row[s] = r < 0.55 ? (row[s] === 'on' ? 'mute' : 'on') : r < 0.75 ? 'rev' : r < 0.9 ? 'stut' : 'mute';
+    }
+    out[p] = row;
+  }
+  return out;
+}
+
+/** Snare rush into the downbeat + pickup ghosts + carrier drop-out. */
+export function applyRush(pattern) {
+  const out = {};
+  for (const p of PARTS) out[p] = pattern[p].slice();
+  const rush = ['on', 'on', 'on', 'on', 'on', 'stut', 'stut', 'stut'];
+  for (let i = 0; i < 8; i++) out.snare[8 + i] = rush[i];
+  out.ghost[7] = 'on';
+  out.ghost[11] = 'on';
+  out.ghost[15] = 'stut';
+  for (const s of [12, 13, 14, 15]) out.hat[s] = 'mute';
+  return out;
+}
+
+/** Random musical FX settings for one part (does not touch mute/solo/reverse). */
+export function randomizePartFx(part, rng) {
+  return {
+    ...part,
+    gainDb: Math.round((-4 + rng() * 12) * 2) / 2,
+    pan: Math.round((rng() * 2 - 1) * 0.7 * 100) / 100,
+    filterType: rng() < 0.75 ? 'lp' : 'hp',
+    filter: Math.round((0.3 + rng() * 0.7) * 100) / 100,
+    drive: Math.round(rng() * 60) / 100,
+    bitcrush: Math.round(rng() * 50) / 100,
+    stutter: Math.floor(rng() * 3),
+  };
 }
 
 export function applyPatternPreset(session, name) {

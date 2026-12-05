@@ -23,7 +23,8 @@ npm start        # http://localhost:4173/
 5. **DAMAGE パッド**（R / T / S / Y / B / G、押している間だけ有効）：Roll / Reverse Tail / Stutter / Tape Stop / Bitcrush / Gate。フォーカス中のパートに効く。
 6. パートを選ぶと **CHANNEL** パネルで Gain / Pan / Filter(LP/HP) / Drive / Bitcrush / Stutter レートを変更。
 7. **REC** でワンテイク録音（30秒 / 60秒 / フリー）→ **WAV** で16-bit WAVを書き出し。
-8. **SHARE** でセッション（BPM・パターン・マクロ・パート設定）をURLに埋め込みコピー。**SAVE** でブラウザに自動保存。
+8. グリッド上の生成ボタン：**ランダム生成**（密度／混沌つまみ付き、パート別ダイス付き）、**変異**（小変更）、**ラッシュ**（小節末のスネアラッシュ）、**FXダイス**（パートFXをランダム化）、**自動スロー**（小節ごとにランダムなマクロ発動）、**フレーズ3+1**（4小節目だけ変形する8小節プログラム）。
+9. **SHARE** でセッション（BPM・パターン・マクロ・パート設定）をURLに埋め込みコピー。**SAVE** でブラウザに自動保存。
 9. MIDIコントローラは **MIDI** から接続（ノート36–39=パートミュート、40–45=CC1–6=ダメージパッド。LEARNで再割り当て可）。
 
 テンポは120–300 BPM＋タップテンポ、Swing 0–60%（偶数ステップを遅らせ、全ステップをスライス再生に切替）、ループは1/2/4小節。原音（160 BPM）の4小節をループし、BPMは再生レートで追従します。
@@ -42,6 +43,9 @@ npm start        # http://localhost:4173/
 - [x] 録音 / WAV書き出し / 共有リンク / localStorage保存 / JSON入出力
 - [x] キーボード / Web MIDI / タッチ操作、モバイルレイアウト
 - [x] Service Worker によるオフラインキャッシュ
+- [x] パターン生成（ランダム密度／混沌、変異、ラッシュ、パート別ダイス）＋スタイルプリセット（Roller 2-Step / Suck-Back / Snare Rush / Darkside 94）
+- [x] 自動スロー（ランダムマクロ発動）とフレーズ3+1変形
+- [x] マスターFXバス（Filter / Drive / Bitcrush / Delay / Reverb / Chorus / Phaser）
 - [ ] 追加キット（DayvFunk / JapanYoshi 等）
 - [ ] 元WAVでの再分離（現在はプレビューMP3由来）
 

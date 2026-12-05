@@ -303,7 +303,11 @@ Stem separation: DrumSep by Iñaki Goyeneche (MIT).
   "macro": {
     "roll": 0, "reverseTail": 0, "stutter": 0, "tapeStop": 0, "bitcrush": 0
   },
-  "recording": { "duration": 30, "format": "wav" }
+  "recording": { "duration": 30, "format": "wav" },
+  "gen": { "density": 0.6, "chaos": 0.35, "throws": false, "throwAmount": 0.5, "phrase": false, "phraseAmt": 0.6 },
+  "masterFx": { "filterOn": false, "filterType": "lp", "filter": 1.0, "driveOn": false, "drive": 0.5, "crushOn": false, "crush": 0.8,
+                "delay": { "on": false, "div": 1, "fb": 0.35, "mix": 0.3 }, "reverb": { "on": false, "size": 1.8, "mix": 0.3 },
+                "chorus": { "on": false, "rate": 0.4, "mix": 0.4 }, "phaser": { "on": false, "rate": 0.25, "mix": 0.5 } }
 }
 ```
 

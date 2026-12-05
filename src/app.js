@@ -7,6 +7,7 @@ import {
   PATTERN_PRESETS, MACRO_PRESETS,
   defaultSession, encodeSession, decodeSession, sessionFromHash,
   serialize, deserialize, applyPatternPreset,
+  randomPattern, randomPartRow, mutatePattern, applyRush, randomizePartFx,
   clamp, mod,
 } from './session.js';
 import { encodeWav, download } from './wav.js';
@@ -192,8 +193,12 @@ function buildGrid() {
     label.type = 'button';
     label.className = 'step-row-label';
     label.dataset.select = p;
-    label.innerHTML = '<span class="swatch"></span><span class="lbl-text">' + PART_META[p].name + ' · ' + PART_META[p].key + '</span>';
-    label.addEventListener('click', () => setFocus(p));
+    label.innerHTML = '<span class="swatch"></span><span class="lbl-text">' + PART_META[p].name + ' · ' + PART_META[p].key + '</span><span class="dice-btn" data-dice="' + p + '" title="' + t('dicePart', { part: PART_META[p].name }) + '">\u2684</span>';
+    label.addEventListener('click', (e) => {
+      const dice = e.target.closest && e.target.closest('[data-dice]');
+      if (dice) { randomizePart(dice.dataset.dice); return; }
+      setFocus(p);
+    });
     row.appendChild(label);
     gridCells[p] = [];
     for (let s = 0; s < 16; s++) {
@@ -639,6 +644,91 @@ function syncTransportUi() {
   $('masterRange').value = String(Math.round(session.master * 100));
   $('masterVal').textContent = Math.round(session.master * 100) + '%';
   $('recDurSel').value = String(session.recording.duration);
+}
+
+
+// ------------------------------------------------------------- generators
+
+function afterPatternOp(status) {
+  refreshGrid();
+  $('presetSel').selectedIndex = -1;
+  if (engine.ready && isPlaying) for (const p of PARTS) engine.patternChanged(p);
+  markDirty();
+  setStatus(status);
+}
+
+function randomizePart(part) {
+  session.pattern[part] = randomPartRow(part, Math.random, session.gen.density, session.gen.chaos);
+  afterPatternOp(t('randomizedPart', { part: PART_META[part].name }));
+}
+
+function syncGenToggles() {
+  $('tglThrows').classList.toggle('on', !!session.gen.throws);
+  $('tglPhrase').classList.toggle('on', !!session.gen.phrase);
+}
+
+function wireGen() {
+  $('genDensity').value = String(session.gen.density);
+  $('genChaos').value = String(session.gen.chaos);
+  $('genDensity').addEventListener('input', (e) => { session.gen.density = parseFloat(e.target.value); markDirty(); });
+  $('genChaos').addEventListener('input', (e) => { session.gen.chaos = parseFloat(e.target.value); markDirty(); });
+  $('btnRandom').addEventListener('click', () => {
+    session.pattern = randomPattern(Math.random, session.gen.density, session.gen.chaos);
+    afterPatternOp(t('randomizedAll'));
+  });
+  $('btnMutate').addEventListener('click', () => {
+    session.pattern = mutatePattern(session.pattern, Math.random, session.gen.chaos);
+    afterPatternOp(t('mutated'));
+  });
+  $('btnRush').addEventListener('click', () => {
+    session.pattern = applyRush(session.pattern);
+    afterPatternOp(t('rushApplied'));
+  });
+  $('btnRandFx').addEventListener('click', () => {
+    const targets = session.focus === 'all' ? PARTS : [session.focus];
+    for (const p of targets) {
+      session.parts[p] = randomizePartFx(session.parts[p], Math.random);
+      if (engine.ready) engine.applyPart(p);
+    }
+    buildFxPanel();
+    markDirty();
+    setStatus(t('fxRandomized'));
+  });
+  $('tglThrows').addEventListener('click', () => {
+    session.gen.throws = !session.gen.throws;
+    syncGenToggles();
+    markDirty();
+  });
+  $('tglPhrase').addEventListener('click', () => {
+    session.gen.phrase = !session.gen.phrase;
+    syncGenToggles();
+    markDirty();
+  });
+  syncGenToggles();
+}
+
+// Auto-throws: random damage bursts on bar lines (the performed equivalent
+// of automating Beat Repeat chance for single bars).
+let lastThrowBar = -1;
+function startThrows() {
+  setInterval(() => {
+    if (!session.gen.throws || !isPlaying || engine.tape) return;
+    if (MACROS.some((m) => engine.macroHeld[m])) return;
+    if (!engine.stepBuf) return;
+    const absBar = Math.floor(engine.position() / engine.stepBuf / 16);
+    if (absBar === lastThrowBar) return;
+    lastThrowBar = absBar;
+    if (Math.random() > session.gen.throwAmount * 0.7) return;
+    const macro = ['roll', 'stutter', 'gate', 'bitcrush', 'reverseTail'][Math.floor(Math.random() * 5)];
+    const prevFocus = engine.focus;
+    if (prevFocus === 'all' && Math.random() < 0.6) engine.setFocus(PARTS[Math.floor(Math.random() * 4)]);
+    engine.macroDown(macro);
+    const steps = 1 + Math.floor(Math.random() * 2);
+    setTimeout(() => {
+      engine.macroUp(macro);
+      if (engine.focus !== prevFocus) engine.setFocus(prevFocus);
+    }, engine.stepDurReal * steps * 1000);
+  }, 50);
 }
 
 function wireTransport() {
@@ -1268,6 +1358,8 @@ async function boot() {
   wireSession();
   wireKeyboard();
   wireMidi();
+  wireGen();
+  startThrows();
   wireEngineEvents();
   setLang(getLang());
   $('langSel').value = getLang();

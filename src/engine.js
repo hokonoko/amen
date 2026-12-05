@@ -804,9 +804,35 @@ export class Engine {
     }
   }
 
+  /** 3+1 phrase programme: every 4th bar gets deterministic variation. */
+  phraseState(p, step, n, state) {
+    const amt = this.session.gen.phraseAmt;
+    const h = (seed) => {
+      let x = (Math.imul(n + 1, 374761393) ^ Math.imul(step + 1, 668265263) ^ Math.imul(seed + 1, 1442695041)) >>> 0;
+      x = Math.imul(x ^ (x >>> 13), 1274126177) >>> 0;
+      return ((x ^ (x >>> 16)) >>> 0) / 4294967295;
+    };
+    if (p === 'snare') {
+      if (step >= 12 && h(1) < amt) return 'stut';
+      if (step === 3 && h(2) < amt * 0.6) return 'rev';
+    } else if (p === 'ghost') {
+      if (step === 15 && h(3) < amt) return 'stut';
+      if (step === 7 && h(4) < amt * 0.5) return 'on';
+    } else if (p === 'kick') {
+      if (step === 10 && h(5) < amt * 0.5) return 'mute';
+      if (step === 0) return 'on';
+    } else if (p === 'hat') {
+      if (step >= 8 && h(6) < amt * 0.35) return 'stut';
+    }
+    return state;
+  }
+
   scheduleStep(p, n, t) {
     const k = mod(n, this.stepsPerLoop);
-    const state = this.session.pattern[p][k % STEPS_PER_BAR];
+    let state = this.session.pattern[p][k % STEPS_PER_BAR];
+    if (this.session.gen && this.session.gen.phrase && Math.floor(n / STEPS_PER_BAR) % 4 === 3) {
+      state = this.phraseState(p, k % STEPS_PER_BAR, n, state);
+    }
     const pos = k * this.stepBuf;
     const durReal = this.stepTime(n + 1) - t;
     const len = Math.min(this.stepBuf, durReal * this.rate);
