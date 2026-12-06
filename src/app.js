@@ -7,7 +7,7 @@ import {
   PATTERN_PRESETS, MACRO_PRESETS,
   defaultSession, encodeSession, decodeSession, sessionFromHash,
   serialize, deserialize, applyPatternPreset,
-  randomPattern, randomPartRow, mutatePattern, applyRush, randomizePartFx,
+  randomPattern, randomPartRow, mutatePattern, applyRush, randomizePartFx, orderPreset, randomOrder,
   clamp, mod,
 } from './session.js';
 import { encodeWav, download } from './wav.js';
@@ -732,252 +732,51 @@ function startThrows() {
 }
 
 
-// ------------------------------------------------------------ slice pads
+// ------------------------------------------------------------ slice editor
 
 const PAD_KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', 'q', 'w', 'e', 'u', 'i', 'o'];
-let selPad = 0;
-let swapSrc = null;
-let swapArmed = false;
-const padEls = [];
-
-function buildPads() {
-  const grid = $('padGrid');
-  grid.innerHTML = '';
-  padEls.length = 0;
-  for (let k = 0; k < 16; k++) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'pad';
-    btn.dataset.pos = String(k);
-    btn.innerHTML = '<span class="pad-num"></span><span class="pad-key">' + PAD_KEYS[k].toUpperCase() + '</span><canvas width="112" height="30"></canvas><span class="pad-name"></span>';
-    btn.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      onPadPress(session.slices.bank * 16 + k);
-    });
-    btn.addEventListener('dragover', (e) => e.preventDefault());
-    btn.addEventListener('drop', (e) => {
-      e.preventDefault();
-      const file = e.dataTransfer && e.dataTransfer.files[0];
-      if (file) loadFileIntoPad(file, session.slices.bank * 16 + k, false);
-    });
-    grid.appendChild(btn);
-    padEls.push(btn);
-  }
-}
-
-function padNo(i) {
-  return String(i + 1).padStart(2, '0');
-}
-
-function flashPad(i) {
-  const el = padEls[i % 16];
-  if (el) {
-    el.classList.add('flash');
-    setTimeout(() => el.classList.remove('flash'), 130);
-  }
-  flashRegion = session.slices.pads[i] ? session.slices.pads[i].g : -1;
-  flashT0 = performance.now();
-  editorDirty = true;
-}
-
-function onPadPress(i) {
-  if (swapArmed) {
-    if (swapSrc === null) {
-      swapSrc = i;
-      selectPad(i, false);
-      engine.triggerPad(i);
-      flashPad(i);
-      refreshPads();
-      return;
-    }
-    engine.swapPads(swapSrc, i);
-    setStatus(t('padSwapped', { a: padNo(swapSrc), b: padNo(i) }));
-    swapSrc = null;
-    swapArmed = false;
-    $('btnPadSwap').classList.remove('on');
-    selectPad(i, false);
-    refreshPads();
-    markDirty();
-    return;
-  }
-  selectPad(i, false);
-  engine.triggerPad(i);
-  flashPad(i);
-  refreshPads();
-}
-
-function selectPad(i, redraw = true) {
-  selPad = i;
-  syncPadControls();
-  if (redraw) refreshPads();
-}
-
-function syncPadControls() {
-  const st = session.slices.pads[selPad];
-  if (!st) return;
-  $('padPitch').value = String(st.p);
-  $('pitchVal').textContent = (st.p >= 0 ? '+' : '') + st.p.toFixed(1) + ' st';
-  $('btnPadRev').classList.toggle('on-rev', !!st.v);
-  const rt = engine.padRt[selPad];
-  const nm = (rt && rt.name) || ('AMEN ' + padNo(st.g >= 0 ? st.g : selPad));
-  $('padReadout').textContent = 'PAD ' + padNo(selPad) + ' · ' + nm;
-}
-
-function refreshPads() {
-  const bank = session.slices.bank;
-  $$('.bank-btn').forEach((b) => b.classList.toggle('on', Number(b.dataset.bank) === bank));
-  for (let k = 0; k < 16; k++) {
-    const i = bank * 16 + k;
-    const el = padEls[k];
-    if (!el) continue;
-    const st = session.slices.pads[i];
-    el.classList.toggle('selected', i === selPad);
-    el.classList.toggle('swap-src', swapSrc === i);
-    el.classList.toggle('custom', !!(st.c && engine.customSlice.has(i)));
-    el.querySelector('.pad-num').textContent = padNo(i);
-    el.setAttribute('aria-label', t('padAria', { n: i + 1 }));
-    const rt = engine.padRt[i];
-    el.querySelector('.pad-name').textContent = rt ? (rt.name || ('AMEN ' + padNo(st.g >= 0 ? st.g : i))) : '';
-    editorDirty = true;
-    drawPadWave(el.querySelector('canvas'), i);
-  }
-}
-
-function drawPadWave(canvas, i) {
-  if (!canvas || !engine.ready) return;
-  const rt = engine.padRt[i];
-  if (!rt || !rt.buf) return;
-  const g = canvas.getContext('2d');
-  const W = canvas.width;
-  const H = canvas.height;
-  const mid = H / 2;
-  g.clearRect(0, 0, W, H);
-  const { mins, maxs, n } = engine.peaksOf(rt.buf, rt.off, rt.dur, 56);
-  const custom = session.slices.pads[i].c && engine.customSlice.has(i);
-  g.fillStyle = custom ? '#37e0c8' : '#9aa3ab';
-  if (rt.rev) g.globalAlpha = 0.55;
-  const wpx = W / n;
-  for (let k = 0; k < n; k++) {
-    const x = rt.rev ? W - (k + 1) * wpx : k * wpx;
-    const y1 = mid - maxs[k] * mid * 0.95;
-    const y2 = mid - mins[k] * mid * 0.95;
-    g.fillRect(x, y1, Math.max(1, wpx - 0.5), Math.max(1, y2 - y1));
-  }
-  g.globalAlpha = 1;
-}
-
-async function loadFileIntoPad(file, padIndex, chop) {
-  try {
-    const ab = await file.arrayBuffer();
-    const buf = await engine.ctx.decodeAudioData(ab);
-    if (chop) {
-      engine.setEditorSample(buf, file.name);
-      editorDirty = true;
-      toast(t('fileChopped', { b: 'ABCD'[session.slices.bank] }));
-    } else {
-      engine.loadSample(padIndex, buf, file.name);
-      selectPad(padIndex, false);
-      toast(t('sampleLoaded', { n: padIndex + 1 }));
-    }
-    refreshPads();
-    syncPadControls();
-    markDirty();
-  } catch {
-    toast(t('decodeFailed'));
-  }
-}
-
-function setBank(b) {
-  session.slices.bank = clamp(b, 0, 3);
-  selPad = session.slices.bank * 16;
-  swapSrc = null;
-  refreshPads();
-  syncPadControls();
-  markDirty();
-}
-
-function setMode(m) {
-  session.mode = m === 'slices' ? 'slices' : 'parts';
-  $('modeParts').classList.toggle('on', session.mode === 'parts');
-  $('modeSlices').classList.toggle('on', session.mode === 'slices');
-  $('stepGrid').hidden = session.mode !== 'parts';
-  $('genRow').hidden = session.mode !== 'parts';
-  $('slicePanel').hidden = session.mode !== 'slices';
-  if (session.mode === 'slices') {
-    selPad = session.slices.bank * 16;
-    refreshPads();
-    syncPadControls();
-  }
-  markDirty();
-}
-
-function wireSlices() {
-  $('modeParts').addEventListener('click', () => setMode('parts'));
-  $('modeSlices').addEventListener('click', () => setMode('slices'));
-  $$('.bank-btn').forEach((b) => b.addEventListener('click', () => setBank(Number(b.dataset.bank))));
-  $('padPitch').addEventListener('input', (e) => {
-    engine.setPadPitch(selPad, parseFloat(e.target.value));
-    syncPadControls();
-    markDirty();
-  });
-  $('btnPadRev').addEventListener('click', () => {
-    engine.setPadRev(selPad, !session.slices.pads[selPad].v);
-    syncPadControls();
-    refreshPads();
-    markDirty();
-  });
-  let pendingChop = false;
-  $('btnPadLoad').addEventListener('click', () => { pendingChop = false; $('padFile').click(); });
-  $('btnPadChop').addEventListener('click', () => { pendingChop = true; $('padFile').click(); });
-  $('padFile').addEventListener('change', (e) => {
-    const file = e.target.files[0];
-    e.target.value = '';
-    if (!file) return;
-    loadFileIntoPad(file, selPad, pendingChop);
-  });
-  $('btnPadSwap').addEventListener('click', () => {
-    swapArmed = !swapArmed;
-    swapSrc = null;
-    $('btnPadSwap').classList.toggle('on', swapArmed);
-    refreshPads();
-  });
-  $('btnPadReset').addEventListener('click', () => {
-    engine.resetPad(selPad);
-    refreshPads();
-    syncPadControls();
-    markDirty();
-    setStatus(t('padReset', { n: selPad + 1 }));
-  });
-  $('padGrid').addEventListener('dragover', (e) => e.preventDefault());
-}
-
-
-// ------------------------------------------------------- slice editor (MPC-style)
-
+let selRegion = 0;
 let editorDirty = true;
-let editorPeaks = null;
 let flashRegion = -1;
 let flashT0 = 0;
 const FLASH_MS = 240;
 let waveDrag = null;
 
-function padOfRegion(gi) {
-  const i = session.slices.pads.findIndex((p) => p.g === gi);
-  return i >= 0 ? i : clamp(gi, 0, 63);
+function padNo(i) {
+  return String(i + 1).padStart(2, '0');
+}
+
+function seqLayout(W) {
+  const order = engine.currentOrder();
+  const regions = engine.regions;
+  let total = 0;
+  for (const r of regions) total += (r.e - r.s);
+  total = total || 1;
+  const blocks = [];
+  let x = 0;
+  order.forEach((rIdx, pos) => {
+    const reg = regions[rIdx];
+    const w = ((reg.e - reg.s) / total) * W;
+    blocks.push({ rIdx, pos, x, w, reg });
+    x += w;
+  });
+  return { blocks, total, order };
 }
 
 function updateSliceReadout() {
   const buf = engine.sliceBuf;
   const regions = engine.regions || [];
-  const gi = session.slices.pads[selPad] ? session.slices.pads[selPad].g : -1;
-  const reg = gi >= 0 ? regions[gi] : null;
-  $('sliceInfo').innerHTML = '<b>' + t('sliceWord') + ' ' + (gi >= 0 ? gi + 1 : '—') + '/' + regions.length + '</b>';
+  const reg = regions[selRegion];
+  const order = engine.currentOrder();
+  const pos = order.indexOf(selRegion);
+  $('sliceInfo').innerHTML = '<b>' + t('sliceWord') + ' ' + (selRegion + 1) + '/' + regions.length + '</b>';
   if (reg && buf) {
     const sr = buf.sampleRate;
     $('sliceStart').textContent = 'START ' + Math.round(reg.s * sr);
     $('sliceEnd').textContent = 'END ' + Math.round(reg.e * sr);
     $('sliceLen').textContent = Math.round((reg.e - reg.s) * sr) + ' smp · ' + (reg.e - reg.s).toFixed(2) + 's';
   }
+  $('sliceSeq').textContent = t('seqPos') + ' ' + (pos >= 0 ? pos + 1 : '—') + '/' + order.length + (session.slices.mutes[selRegion] ? ' · ×' : '');
 }
 
 function drawEditor() {
@@ -986,130 +785,257 @@ function drawEditor() {
   if (!canvas || !buf || !engine.ready) return;
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   const cssW = canvas.clientWidth || 600;
+  const cssH = canvas.clientHeight || 176;
   const W = Math.max(50, Math.round(cssW * dpr));
-  const H = Math.round(132 * dpr);
+  const H = Math.round(cssH * dpr);
   if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
   const g = canvas.getContext('2d');
   g.fillStyle = '#12161a';
   g.fillRect(0, 0, W, H);
-  const cols = Math.max(160, Math.floor(cssW));
-  if (!editorPeaks || editorPeaks.buf !== buf || editorPeaks.cols !== cols) {
-    editorPeaks = { buf, cols, data: engine.peaksOf(buf, 0, buf.duration, cols) };
-  }
-  const { mins, maxs, n } = editorPeaks.data;
-  const dur = buf.duration;
-  const waveTop = H * 0.24;
+  const { blocks } = seqLayout(W);
+  const numH = H * 0.16;
+  const waveTop = numH + H * 0.05;
   const waveBot = H * 0.97;
   const mid = (waveTop + waveBot) / 2;
   const amp = (waveBot - waveTop) / 2;
-  const regions = engine.regions || [];
-  const gi = session.slices.pads[selPad] ? session.slices.pads[selPad].g : -1;
-  if (gi >= 0 && regions[gi]) {
-    const r = regions[gi];
-    g.fillStyle = 'rgba(255,90,31,0.16)';
-    g.fillRect((r.s / dur) * W, waveTop * 0.5, Math.max(2, ((r.e - r.s) / dur) * W), waveBot - waveTop * 0.5);
-  }
-  g.fillStyle = '#8d97a1';
-  const wpx = W / n;
-  for (let k = 0; k < n; k++) {
-    const y1 = mid - maxs[k] * amp * 0.95;
-    const y2 = mid - mins[k] * amp * 0.95;
-    g.fillRect(k * wpx, y1, Math.max(1, wpx - 0.4), Math.max(1, y2 - y1));
-  }
-  const bh = H * 0.17;
-  const by = H * 0.03;
-  g.font = Math.max(9, Math.round(H * 0.095)) + 'px "IBM Plex Mono", monospace';
-  regions.forEach((r, idx) => {
-    const x = (r.s / dur) * W;
-    const w = Math.max(2, ((r.e - r.s) / dur) * W);
-    const sel = idx === gi;
-    g.fillStyle = sel ? '#ff5a1f' : '#1d242b';
-    g.fillRect(x + 0.5, by, Math.max(1, w - 1), bh);
-    if (w > 24 * dpr) {
-      g.fillStyle = sel ? '#160702' : '#7d868f';
-      g.fillText(String(idx + 1), x + 3 * dpr, by + bh * 0.74);
+  for (const b of blocks) {
+    const sel = b.rIdx === selRegion;
+    const muted = !!session.slices.mutes[b.rIdx];
+    g.fillStyle = sel ? 'rgba(255,90,31,0.20)' : (b.pos % 2 ? '#14181d' : '#101317');
+    g.fillRect(b.x, 0, Math.max(1, b.w), H);
+    const cols = Math.max(1, Math.floor(b.w / (2 * dpr)));
+    const { mins, maxs, n } = engine.peaksOf(buf, b.reg.s, b.reg.e - b.reg.s, cols);
+    g.fillStyle = muted ? '#39414a' : sel ? '#ffc9a8' : '#9aa5ae';
+    const wpx = b.w / n;
+    for (let k = 0; k < n; k++) {
+      const y1 = mid - maxs[k] * amp * 0.95;
+      const y2 = mid - mins[k] * amp * 0.95;
+      g.fillRect(b.x + k * wpx, y1, Math.max(1, wpx - 0.4), Math.max(1, y2 - y1));
     }
-    g.strokeStyle = sel ? '#ff5a1f' : 'rgba(233,230,221,0.28)';
+    if (muted) {
+      g.strokeStyle = 'rgba(233,230,221,0.16)';
+      g.lineWidth = 1;
+      g.beginPath();
+      for (let hx = b.x - (waveBot - waveTop); hx < b.x + b.w; hx += 7 * dpr) {
+        g.moveTo(hx, waveBot);
+        g.lineTo(hx + (waveBot - waveTop), waveTop);
+      }
+      g.stroke();
+    }
+    g.font = Math.max(9, Math.round(H * 0.085)) + 'px "IBM Plex Mono", monospace';
+    if (b.w > 20 * dpr) {
+      g.fillStyle = sel ? '#ff5a1f' : '#7d868f';
+      g.fillText(String(b.rIdx + 1), b.x + 3 * dpr, numH * 0.72);
+      g.fillStyle = muted ? '#ff5a1f' : 'rgba(141,151,161,0.55)';
+      g.fillText('×', b.x + b.w - 13 * dpr, numH * 0.72);
+    }
+    g.strokeStyle = sel ? '#ff5a1f' : 'rgba(233,230,221,0.20)';
     g.lineWidth = sel ? 2 : 1;
-    const bx = Math.round(x) + 0.5;
-    g.beginPath();
-    g.moveTo(bx, waveTop);
-    g.lineTo(bx, waveBot);
-    g.stroke();
-  });
+    g.strokeRect(b.x + 0.5, 0.5, Math.max(1, b.w - 1), H - 1);
+  }
+  if (waveDrag && waveDrag.mode === 'move' && waveDrag.dragging) {
+    const ip = clamp(waveDrag.insertPos, 0, blocks.length);
+    const x = ip >= blocks.length ? W : blocks[ip].x;
+    g.fillStyle = '#ff5a1f';
+    g.fillRect(x - 1, 0, 2, H);
+  }
   const now = performance.now();
-  if (flashRegion >= 0 && regions[flashRegion]) {
+  if (engine.seqPlaying && engine.seqCur) {
+    const b = blocks[engine.seqCur.orderPos];
+    if (b) {
+      const p = clamp((engine.ctx.currentTime - engine.seqCur.t0) / Math.max(0.001, engine.seqCur.t1 - engine.seqCur.t0), 0, 1);
+      g.fillStyle = 'rgba(255,255,255,0.95)';
+      g.fillRect(b.x + p * b.w - 1, 0, 2, H);
+    }
+  } else if (flashRegion >= 0) {
     const p = (now - flashT0) / FLASH_MS;
     if (p >= 1) {
       flashRegion = -1;
     } else {
-      const r = regions[flashRegion];
-      const x0 = (r.s / dur) * W;
-      const x1 = x0 + ((r.e - r.s) / dur) * W;
-      const x = x0 + (x1 - x0) * p;
-      g.fillStyle = 'rgba(255,90,31,' + (0.22 * (1 - p)).toFixed(3) + ')';
-      g.fillRect(x0, waveTop, Math.max(1, x - x0), waveBot - waveTop);
-      g.fillStyle = 'rgba(255,255,255,0.95)';
-      g.fillRect(x - 1, waveTop, 2, waveBot - waveTop);
+      const b = blocks.find((v) => v.rIdx === flashRegion);
+      if (b) {
+        const x = b.x + p * b.w;
+        g.fillStyle = 'rgba(255,90,31,' + (0.20 * (1 - p)).toFixed(3) + ')';
+        g.fillRect(b.x, 0, Math.max(1, x - b.x), H);
+        g.fillStyle = 'rgba(255,255,255,0.9)';
+        g.fillRect(x - 1, 0, 2, H);
+      }
     }
   }
   updateSliceReadout();
 }
 
-function waveTimeAt(e) {
-  const canvas = $('sliceWave');
-  const rect = canvas.getBoundingClientRect();
-  const x = clamp((e.clientX - rect.left) / rect.width, 0, 1);
-  return { t: x * engine.sliceBuf.duration, xPx: e.clientX - rect.left, rect };
+function syncRegionControls() {
+  const fx = session.slices.fx[selRegion] || { p: 0, v: false };
+  $('padPitch').value = String(fx.p);
+  $('pitchVal').textContent = (fx.p >= 0 ? '+' : '') + fx.p.toFixed(1) + ' st';
+  $('btnPadRev').classList.toggle('on-rev', !!fx.v);
+  const nm = engine.sliceBuf === engine.mixBuf ? 'AMEN ' + padNo(selRegion) : (engine.editorName || '');
+  $('sliceName').textContent = t('sliceWord') + ' ' + padNo(selRegion) + ' · ' + nm;
+}
+
+function selectRegion(rIdx, vel = 1) {
+  selRegion = clamp(rIdx, 0, Math.max(0, engine.regions.length - 1));
+  syncRegionControls();
+  if (vel > 0) {
+    engine.triggerRegion(selRegion, vel);
+    flashRegion = selRegion;
+    flashT0 = performance.now();
+  }
+  editorDirty = true;
+}
+
+function selectByPos(pos) {
+  const o = engine.currentOrder();
+  if (!o.length) return;
+  selectRegion(o[clamp(pos, 0, o.length - 1)]);
+}
+
+function stepRegion(dir) {
+  const o = engine.currentOrder();
+  const pos = o.indexOf(selRegion);
+  selectByPos((pos < 0 ? 0 : pos) + dir);
+}
+
+function toggleMuteAt(rIdx) {
+  engine.toggleMute(rIdx);
+  editorDirty = true;
+  markDirty();
+  if (!session.slices.mutes[rIdx]) {
+    engine.triggerRegion(rIdx);
+    flashRegion = rIdx;
+    flashT0 = performance.now();
+  }
+}
+
+async function loadFileIntoEditor(file) {
+  try {
+    const ab = await file.arrayBuffer();
+    const buf = await engine.ctx.decodeAudioData(ab);
+    const wasPlaying = engine.seqPlaying;
+    if (wasPlaying) engine.stopSeq();
+    engine.setEditorSample(buf, file.name, session.bpm);
+    selRegion = 0;
+    editorDirty = true;
+    syncRegionControls();
+    toast(t('loadedEditor', { name: file.name }));
+    markDirty();
+  } catch {
+    toast(t('decodeFailed'));
+  }
+}
+
+function setMode(m) {
+  session.mode = m === 'slices' ? 'slices' : 'parts';
+  if (session.mode === 'parts' && engine.seqPlaying) engine.stopSeq();
+  $('modeParts').classList.toggle('on', session.mode === 'parts');
+  $('modeSlices').classList.toggle('on', session.mode === 'slices');
+  $('stepGrid').hidden = session.mode !== 'parts';
+  $('genRow').hidden = session.mode !== 'parts';
+  $('slicePanel').hidden = session.mode !== 'slices';
+  if (session.mode === 'slices') {
+    selRegion = clamp(selRegion, 0, Math.max(0, engine.regions.length - 1));
+    syncRegionControls();
+    editorDirty = true;
+  }
+  markDirty();
 }
 
 function wireWave() {
   const canvas = $('sliceWave');
+  const hitAt = (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    const { blocks, total } = seqLayout(rect.width);
+    for (const b of blocks) {
+      if (x >= b.x && x < b.x + b.w) return { ...b, xIn: x - b.x, y, rect, total };
+    }
+    return null;
+  };
   canvas.addEventListener('pointerdown', (e) => {
     if (!engine.ready || !engine.sliceBuf) return;
     try { canvas.setPointerCapture(e.pointerId); } catch { /* best effort */ }
-    const { t, xPx, rect } = waveTimeAt(e);
-    const regions = engine.regions;
-    let idx = regions.findIndex((r) => t >= r.s && t < r.e);
-    if (idx < 0) {
-      let best = Infinity;
-      regions.forEach((r, i) => {
-        const d = Math.min(Math.abs(t - r.s), Math.abs(t - r.e));
-        if (d < best) { best = d; idx = i; }
-      });
+    const hit = hitAt(e);
+    if (!hit) return;
+    selectRegion(hit.rIdx, 0);
+    const muteZone = hit.w >= 20 && hit.xIn > hit.w - 20 && hit.y < rect26(canvas);
+    if (muteZone) {
+      toggleMuteAt(hit.rIdx);
+      return;
     }
-    if (idx < 0) return;
-    const r = regions[idx];
-    const dur = engine.sliceBuf.duration;
-    const xStart = (r.s / dur) * rect.width;
-    const xEnd = (r.e / dur) * rect.width;
-    selectPad(padOfRegion(idx), false);
-    refreshPads();
-    if (Math.abs(xPx - xStart) <= 8) waveDrag = { idx, which: 's' };
-    else if (Math.abs(xPx - xEnd) <= 8) waveDrag = { idx, which: 'e' };
-    else { engine.triggerPad(selPad); flashPad(selPad); }
+    const edge = Math.min(7, hit.w * 0.3);
+    if (hit.w >= 28 && hit.xIn <= edge) {
+      waveDrag = { mode: 'trim', rIdx: hit.rIdx, which: 's', startX: e.clientX, origS: hit.reg.s, origE: hit.reg.e, rectW: hit.rect.width, total: hit.total };
+    } else if (hit.w >= 28 && hit.xIn >= hit.w - edge) {
+      waveDrag = { mode: 'trim', rIdx: hit.rIdx, which: 'e', startX: e.clientX, origS: hit.reg.s, origE: hit.reg.e, rectW: hit.rect.width, total: hit.total };
+    } else {
+      waveDrag = { mode: 'move', rIdx: hit.rIdx, fromPos: hit.pos, startX: e.clientX, dragging: false, insertPos: hit.pos };
+      engine.triggerRegion(hit.rIdx);
+      flashRegion = hit.rIdx;
+      flashT0 = performance.now();
+    }
     editorDirty = true;
   });
   canvas.addEventListener('pointermove', (e) => {
     if (!waveDrag) return;
-    engine.setRegionBoundary(waveDrag.idx, waveDrag.which, waveTimeAt(e).t);
+    const rect = canvas.getBoundingClientRect();
+    if (waveDrag.mode === 'trim') {
+      const dSec = ((e.clientX - waveDrag.startX) / waveDrag.rectW) * waveDrag.total;
+      engine.setRegionBoundary(waveDrag.rIdx, waveDrag.which, (waveDrag.which === 's' ? waveDrag.origS : waveDrag.origE) + dSec);
+    } else {
+      if (Math.abs(e.clientX - waveDrag.startX) > 6) waveDrag.dragging = true;
+      if (waveDrag.dragging) {
+        const { blocks } = seqLayout(rect.width);
+        let ip = blocks.length;
+        for (let i = 0; i < blocks.length; i++) {
+          if (e.clientX - rect.left < blocks[i].x + blocks[i].w / 2) { ip = i; break; }
+        }
+        waveDrag.insertPos = ip;
+      }
+    }
     editorDirty = true;
-    refreshPads();
   });
   const endDrag = () => {
     if (!waveDrag) return;
+    if (waveDrag.mode === 'move' && waveDrag.dragging) {
+      let to = waveDrag.insertPos;
+      if (to > waveDrag.fromPos) to -= 1;
+      engine.moveOrder(waveDrag.fromPos, to);
+      markDirty();
+    } else if (waveDrag.mode === 'trim') {
+      markDirty();
+    }
     waveDrag = null;
-    markDirty();
+    editorDirty = true;
   };
   canvas.addEventListener('pointerup', endDrag);
   canvas.addEventListener('pointercancel', endDrag);
+  canvas.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    const hit = hitAt(e);
+    if (hit) toggleMuteAt(hit.rIdx);
+  });
+}
 
+function rect26(canvas) {
+  return canvas.clientHeight * 0.16 + 6;
+}
+
+function wireSlices() {
+  $('modeParts').addEventListener('click', () => setMode('parts'));
+  $('modeSlices').addEventListener('click', () => setMode('slices'));
+  $('btnSeqPlay').addEventListener('click', () => {
+    if (engine.seqPlaying) engine.stopSeq();
+    else engine.startSeq();
+  });
   $('btnPrevSlice').addEventListener('click', () => stepRegion(-1));
   $('btnNextSlice').addEventListener('click', () => stepRegion(1));
   $('btnAutoSlice').addEventListener('click', () => {
     engine.autoSlice(parseFloat($('sliceThr').value));
+    selRegion = clamp(selRegion, 0, Math.max(0, engine.regions.length - 1));
+    syncRegionControls();
     editorDirty = true;
-    refreshPads();
     markDirty();
   });
   $('sliceThr').addEventListener('input', (e) => {
@@ -1117,19 +1043,76 @@ function wireWave() {
   });
   $('btnResetRegions').addEventListener('click', () => {
     engine.resetRegions();
+    selRegion = clamp(selRegion, 0, Math.max(0, engine.regions.length - 1));
+    syncRegionControls();
     editorDirty = true;
-    refreshPads();
     markDirty();
   });
-}
-
-function stepRegion(dir) {
-  const gi = session.slices.pads[selPad] ? session.slices.pads[selPad].g : selPad;
-  const next = clamp((gi < 0 ? selPad : gi) + dir, 0, Math.max(0, engine.regions.length - 1));
-  selectPad(padOfRegion(next), false);
-  engine.triggerPad(selPad);
-  flashPad(selPad);
-  refreshPads();
+  $('orderPresetSel').addEventListener('change', (e) => {
+    engine.setOrder(orderPreset(e.target.value, engine.regions.length));
+    editorDirty = true;
+    markDirty();
+  });
+  $('btnRandOrder').addEventListener('click', () => {
+    engine.setOrder(randomOrder(Math.random, engine.regions.length, session.gen.chaos));
+    editorDirty = true;
+    markDirty();
+    setStatus(t('orderRandomized'));
+  });
+  $('btnMutateOrder').addEventListener('click', () => {
+    const o = engine.currentOrder();
+    const swaps = 1 + Math.round(session.gen.chaos * 6);
+    for (let i = 0; i < swaps && o.length > 1; i++) {
+      const a = Math.floor(Math.random() * o.length);
+      const b = Math.floor(Math.random() * o.length);
+      [o[a], o[b]] = [o[b], o[a]];
+    }
+    engine.setOrder(o);
+    editorDirty = true;
+    markDirty();
+    setStatus(t('orderMutated'));
+  });
+  $('btnRandMutes').addEventListener('click', () => {
+    for (let i = 0; i < engine.regions.length; i++) session.slices.mutes[i] = Math.random() < session.gen.density * 0.35;
+    editorDirty = true;
+    markDirty();
+    setStatus(t('mutesRandomized'));
+  });
+  $('btnUnmuteAll').addEventListener('click', () => {
+    session.slices.mutes.fill(false);
+    editorDirty = true;
+    markDirty();
+  });
+  $('padPitch').addEventListener('input', (e) => {
+    engine.setRegionPitch(selRegion, parseFloat(e.target.value));
+    syncRegionControls();
+    markDirty();
+  });
+  $('btnPadRev').addEventListener('click', () => {
+    const fx = session.slices.fx[selRegion];
+    engine.setRegionRev(selRegion, !(fx && fx.v));
+    syncRegionControls();
+    markDirty();
+  });
+  $('btnResetSlice').addEventListener('click', () => {
+    engine.resetRegion(selRegion);
+    syncRegionControls();
+    editorDirty = true;
+    markDirty();
+    setStatus(t('sliceReset', { n: selRegion + 1 }));
+  });
+  $('btnPadChop').addEventListener('click', () => $('padFile').click());
+  $('padFile').addEventListener('change', (e) => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (file) loadFileIntoEditor(file);
+  });
+  $('sliceWave').addEventListener('dragover', (e) => e.preventDefault());
+  $('sliceWave').addEventListener('drop', (e) => {
+    e.preventDefault();
+    const file = e.dataTransfer && e.dataTransfer.files[0];
+    if (file) loadFileIntoEditor(file);
+  });
 }
 
 function wireTransport() {
@@ -1416,11 +1399,9 @@ function onMidiMessage(e) {
   }
 
   if (session.mode === 'slices' && isNoteOn && d1 >= 36 && d1 <= 51) {
-    const i = session.slices.bank * 16 + (d1 - 36);
-    selectPad(i, false);
-    engine.triggerPad(i, Math.max(0.2, d2 / 127));
-    flashPad(i);
-    refreshPads();
+    const o = engine.currentOrder();
+    const pi = d1 - 36;
+    if (pi < o.length) selectRegion(o[pi], Math.max(0.2, d2 / 127));
     return;
   }
   if (isNoteOn || isNoteOff) {
@@ -1455,16 +1436,14 @@ function wireKeyboard() {
     if (session.mode === 'slices') {
       const pi = PAD_KEYS.indexOf(k);
       if (pi >= 0) {
-        const i = session.slices.bank * 16 + pi;
-        selectPad(i, false);
-        engine.triggerPad(i);
-        flashPad(i);
-        refreshPads();
+        const o = engine.currentOrder();
+        if (pi < o.length) selectRegion(o[pi]);
         return;
       }
+      if (k === 'm') { toggleMuteAt(selRegion); return; }
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
         e.preventDefault();
-        setBank(session.slices.bank + (e.key === 'ArrowRight' ? 1 : -1));
+        stepRegion(e.key === 'ArrowRight' ? 1 : -1);
         return;
       }
     }
@@ -1688,7 +1667,7 @@ function frame() {
   drawScope();
   if (session.mode === 'slices' && engine.ready) {
     const now = performance.now();
-    if (editorDirty || (flashRegion >= 0 && now - flashT0 < FLASH_MS)) {
+    if (editorDirty || engine.seqPlaying || (flashRegion >= 0 && now - flashT0 < FLASH_MS)) {
       drawEditor();
       editorDirty = false;
     }
@@ -1759,6 +1738,11 @@ function wireEngineEvents() {
     $('btnPlayTake').textContent = playing ? t('stopTake') : t('playTake');
   });
   engine.on('focus', refreshMacroPads);
+  engine.on('seq', ({ playing }) => {
+    $('btnSeqPlay').textContent = playing ? t('seqStop') : t('seqPlay');
+    $('btnSeqPlay').classList.toggle('on', playing);
+    editorDirty = true;
+  });
 }
 
 function setLangUi(lang) {
@@ -1775,7 +1759,8 @@ function setLangUi(lang) {
   $('focusTag').textContent = focusLabel();
   $('focusReadout').textContent = t('focusIs', { label: focusLabel() });
   buildMidiLearn();
-  refreshPads();
+  $('btnSeqPlay').textContent = engine.seqPlaying ? t('seqStop') : t('seqPlay');
+  editorDirty = true;
   if (take) renderTakeInfo();
   $('posReadout').textContent = t('posReadout', { bar: 1, beat: 1, step: '01' });
   setStatus(t('languageToast'));
@@ -1786,7 +1771,6 @@ async function boot() {
   buildGrid();
   buildMacros();
   buildMidiLearn();
-  buildPads();
   fillPresets();
   wireTransport();
   wireRecording();

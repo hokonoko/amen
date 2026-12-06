@@ -121,32 +121,39 @@
         <span id="sliceStart">START 0</span>
         <span id="sliceEnd">END 0</span>
         <span id="sliceLen"></span>
+        <span id="sliceSeq"></span>
       </div>
       <div class="slice-btnrow">
-        <button id="btnPrevSlice" class="action-btn gen-btn" data-i18n="prevSlice">◀ PREV</button>
-        <button id="btnNextSlice" class="action-btn gen-btn" data-i18n="nextSlice">NEXT ▶</button>
+        <button id="btnSeqPlay" class="action-btn gen-btn" data-i18n="seqPlay">&#9654; PLAY</button>
+        <button id="btnPrevSlice" class="action-btn gen-btn" data-i18n="prevSlice">&#9664; PREV</button>
+        <button id="btnNextSlice" class="action-btn gen-btn" data-i18n="nextSlice">NEXT &#9654;</button>
         <button id="btnAutoSlice" class="action-btn gen-btn" data-i18n="autoSlice">AUTO SLICE</button>
         <span class="gen-slider"><label for="sliceThr" data-i18n="threshold">THRESHOLD</label><input id="sliceThr" type="range" min="-40" max="-8" step="1" value="-22"><span id="thrVal" class="fx-val">-22 dB</span></span>
         <button id="btnResetRegions" class="action-btn gen-btn" data-i18n="resetRegions">RESET REGIONS</button>
       </div>
+      <div class="slice-btnrow">
+        <span class="gen-slider"><label for="orderPresetSel" data-i18n="orderWord">ORDER</label>
+          <select id="orderPresetSel" class="sel">
+            <option value="identity">ORIGINAL</option>
+            <option value="reverse">REVERSE</option>
+            <option value="pairs">PAIR SWAP</option>
+            <option value="interleave">INTERLEAVE</option>
+            <option value="rotate">ROTATE</option>
+          </select></span>
+        <button id="btnRandOrder" class="action-btn gen-btn" data-i18n="randOrder">&#9856; RANDOM ORDER</button>
+        <button id="btnMutateOrder" class="action-btn gen-btn" data-i18n="mutateOrder">MUTATE ORDER</button>
+        <button id="btnRandMutes" class="action-btn gen-btn" data-i18n="randMutes">RANDOM MUTES</button>
+        <button id="btnUnmuteAll" class="action-btn gen-btn" data-i18n="unmuteAll">UNMUTE ALL</button>
+      </div>
       <div class="slice-head">
-        <div class="bank-row" id="bankRow">
-          <button class="fx-toggle bank-btn on" data-bank="0">A</button>
-          <button class="fx-toggle bank-btn" data-bank="1">B</button>
-          <button class="fx-toggle bank-btn" data-bank="2">C</button>
-          <button class="fx-toggle bank-btn" data-bank="3">D</button>
-        </div>
-        <span id="padReadout" class="pad-readout">PAD 01</span>
+        <span id="sliceName" class="pad-readout">SLICE 01</span>
         <span class="gen-slider"><label for="padPitch" data-i18n="pitch">PITCH</label><input id="padPitch" type="range" min="-12" max="12" step="0.5" value="0"><span id="pitchVal" class="fx-val">+0.0 st</span></span>
         <button id="btnPadRev" class="fx-toggle" data-i18n="wordRev">REV</button>
-        <button id="btnPadLoad" class="action-btn gen-btn" data-i18n="loadSample">LOAD SAMPLE</button>
-        <button id="btnPadChop" class="action-btn gen-btn" data-i18n="chopFile2">CHOP FILE TO BANK</button>
-        <button id="btnPadSwap" class="action-btn gen-btn" data-i18n="swap">SWAP</button>
-        <button id="btnPadReset" class="action-btn gen-btn" data-i18n="resetPad">RESET PAD</button>
+        <button id="btnPadChop" class="action-btn gen-btn" data-i18n="chopFile2">LOAD &amp; AUTO-CHOP</button>
+        <button id="btnResetSlice" class="action-btn gen-btn" data-i18n="resetSlice">RESET SLICE</button>
         <input id="padFile" type="file" accept="audio/*" hidden>
       </div>
-      <div id="padGrid" class="pad-grid"></div>
-      <div class="slice-note" data-i18n="sliceNote">Custom samples live in this tab only. Amen slices, pitch, reverse and swaps are saved and shared.</div>
+      <div class="slice-note" data-i18n="sliceNote">Drag slices on the waveform to rearrange the break. Click a slice to preview, drag its edges to trim, use the top-right x or right-click to mute. Order, mutes and trims are saved and shared; loaded files stay in this tab.</div>
     </div>
     <div id="stepGrid" class="step-grid"></div>
   </section>

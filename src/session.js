@@ -29,8 +29,8 @@ function partState(gainDb) {
   };
 }
 
-function slicePadState() {
-  return Array.from({ length: 64 }, (_, i) => ({ g: i, p: 0, v: false, c: false }));
+function sliceFxState() {
+  return Array.from({ length: 64 }, () => ({ p: 0, v: false }));
 }
 
 function masterFxState() {
@@ -61,7 +61,7 @@ export function defaultSession() {
     masterFx: masterFxState(),
     focus: 'all',
     mode: 'parts',
-    slices: { bank: 0, regions: null, pads: slicePadState() },
+    slices: { bank: 0, regions: null, order: null, mutes: new Array(64).fill(false), fx: sliceFxState() },
     parts: {
       kick: partState(0),
       snare: partState(0),
@@ -260,10 +260,11 @@ function sanitize(input) {
   s.focus = input.focus === 'all' || PARTS.includes(input.focus) ? input.focus : 'all';
   s.mode = input.mode === 'slices' ? 'slices' : 'parts';
   if (input.slices && typeof input.slices === 'object') {
-    s.slices.bank = [0, 1, 2, 3].includes(input.slices.bank | 0) ? input.slices.bank | 0 : 0;
-    if (Array.isArray(input.slices.regions) && input.slices.regions.length) {
+    const srcS = input.slices;
+    s.slices.bank = [0, 1, 2, 3].includes(srcS.bank | 0) ? srcS.bank | 0 : 0;
+    if (Array.isArray(srcS.regions) && srcS.regions.length) {
       const regs = [];
-      for (const r of input.slices.regions.slice(0, 64)) {
+      for (const r of srcS.regions.slice(0, 64)) {
         if (!r || typeof r !== 'object') continue;
         const s0 = num(r.s, -1, 0, 3600);
         const e0 = num(r.e, -1, 0, 3600);
@@ -271,15 +272,23 @@ function sanitize(input) {
       }
       if (regs.length) s.slices.regions = regs;
     }
-    if (Array.isArray(input.slices.pads)) {
+    if (Array.isArray(srcS.order)) {
+      s.slices.order = srcS.order.slice(0, 64).map((v) => clamp(Math.round(num(v, -1, -1, 63)), -1, 63)).filter((v) => v >= 0);
+      if (!s.slices.order.length) s.slices.order = null;
+    }
+    if (Array.isArray(srcS.mutes)) for (let i = 0; i < 64; i++) s.slices.mutes[i] = !!srcS.mutes[i];
+    if (Array.isArray(srcS.fx)) {
       for (let i = 0; i < 64; i++) {
-        const src = input.slices.pads[i];
-        if (!src || typeof src !== 'object') continue;
-        const t = s.slices.pads[i];
-        t.g = clamp(Math.round(num(src.g !== undefined ? src.g : src.o, i, -1, 63)), -1, 63);
-        t.p = num(src.p, 0, -12, 12);
-        t.v = !!(src.v !== undefined ? src.v : src.r);
-        t.c = !!src.c;
+        const f = srcS.fx[i];
+        if (f && typeof f === 'object') s.slices.fx[i] = { p: num(f.p, 0, -12, 12), v: !!f.v };
+      }
+    }
+    // migrate v2 per-pad assignments into per-region fx
+    if (Array.isArray(srcS.pads) && !Array.isArray(srcS.fx)) {
+      for (const pad of srcS.pads) {
+        if (!pad || typeof pad !== 'object') continue;
+        const g = clamp(Math.round(num(pad.g !== undefined ? pad.g : pad.o, -1, -1, 63)), -1, 63);
+        if (g >= 0) s.slices.fx[g] = { p: num(pad.p, 0, -12, 12), v: !!(pad.v !== undefined ? pad.v : pad.r) };
       }
     }
   }
@@ -483,6 +492,44 @@ export function randomizePartFx(part, rng) {
     bitcrush: Math.round(rng() * 50) / 100,
     stutter: Math.floor(rng() * 3),
   };
+}
+
+
+// ------------------------------------------------------------ slice order
+
+export function identityOrder(n) {
+  return Array.from({ length: n }, (_, i) => i);
+}
+
+export function orderPreset(name, n) {
+  const id = identityOrder(n);
+  switch (name) {
+    case 'reverse':
+      return id.reverse();
+    case 'pairs': {
+      const o = id.slice();
+      for (let i = 0; i + 1 < n; i += 2) [o[i], o[i + 1]] = [o[i + 1], o[i]];
+      return o;
+    }
+    case 'interleave':
+      return [...id.filter((_, i) => i % 2 === 0), ...id.filter((_, i) => i % 2 === 1)];
+    case 'rotate':
+      return n > 1 ? [id[n - 1], ...id.slice(0, n - 1)] : id;
+    default:
+      return id;
+  }
+}
+
+/** Musical shuffle: a bounded number of random swaps, scaled by chaos. */
+export function randomOrder(rng, n, chaos = 0.5) {
+  const o = identityOrder(n);
+  const swaps = 1 + Math.round(chaos * n * 0.9);
+  for (let i = 0; i < swaps; i++) {
+    const a = Math.floor(rng() * n);
+    const b = Math.floor(rng() * n);
+    [o[a], o[b]] = [o[b], o[a]];
+  }
+  return o;
 }
 
 export function applyPatternPreset(session, name) {

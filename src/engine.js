@@ -24,6 +24,8 @@ const ENV_MASK = ENV_BINS - 1;
 const STEM_BASE = new URL('../assets/audio/amen138/stems/', import.meta.url).href;
 const WORKLET_BASE = new URL('./worklets/', import.meta.url).href;
 
+function identityOrderSafe(n) { return Array.from({ length: n }, (_, i) => i); }
+
 const chain = (...nodes) => {
   for (let i = 0; i < nodes.length - 1; i++) if (nodes[i] && nodes[i + 1]) nodes[i].connect(nodes[i + 1]);
 };
@@ -141,8 +143,14 @@ export class Engine {
     this.driveCurves = new Map();
     this.mixBuf = null;
     this.sliceBus = null;
-    this.padRt = [];
-    this.customSlice = new Map();
+    this.seqPlaying = false;
+    this.seqPos = 0;
+    this.seqNextT = 0;
+    this.seqTimer = null;
+    this.seqCur = null;
+    this.seqSrcs = new Set();
+    this.revCache = new Map();
+    this.editorBpm = 138;
     this.sliceBuf = null;
     this.editorName = '';
     this.regions = [];
@@ -359,29 +367,161 @@ export class Engine {
     return out;
   }
 
-  rebuildAllPads() {
-    this.padRt = [];
-    for (let i = 0; i < 64; i++) this.padRt.push(this.buildPad(i));
+  currentOrder() {
+    const n = this.regions.length;
+    const ord = this.session.slices.order;
+    if (!Array.isArray(ord) || !ord.length) return identityOrderSafe(n);
+    const seen = new Set();
+    const out = [];
+    for (const v of ord) {
+      const i = v | 0;
+      if (i >= 0 && i < n && !seen.has(i)) { seen.add(i); out.push(i); }
+    }
+    for (let i = 0; i < n; i++) if (!seen.has(i)) out.push(i);
+    return out;
   }
 
-  buildPad(i) {
-    const st = this.session.slices.pads[i];
-    const custom = this.customSlice.get(i);
-    let rt;
-    if (custom) {
-      rt = { buf: custom.buf, off: custom.off, dur: custom.dur, name: custom.name || '' };
-    } else {
-      const reg = st.g >= 0 ? this.regions[st.g] : null;
-      if (reg) {
-        rt = { buf: this.sliceBuf, off: reg.s, dur: Math.max(0.001, reg.e - reg.s), name: this.sliceBuf === this.mixBuf ? '' : this.editorName || '' };
-      } else {
-        rt = { buf: this.sliceBuf, off: 0, dur: 0, name: '' };
-      }
+  setOrder(ord) {
+    this.session.slices.order = ord.slice(0, 64).map((v) => clamp(v | 0, 0, 63));
+  }
+
+  moveOrder(fromPos, toPos) {
+    const o = this.currentOrder();
+    if (fromPos < 0 || fromPos >= o.length) return;
+    const [x] = o.splice(fromPos, 1);
+    o.splice(clamp(toPos, 0, o.length), 0, x);
+    this.session.slices.order = o;
+  }
+
+  toggleMute(rIdx) {
+    const m = this.session.slices.mutes;
+    if (rIdx >= 0 && rIdx < 64) m[rIdx] = !m[rIdx];
+  }
+
+  regionFx(rIdx) {
+    return this.session.slices.fx[rIdx] || { p: 0, v: false };
+  }
+
+  setRegionPitch(rIdx, semis) {
+    const fx = this.session.slices.fx[rIdx];
+    if (fx) fx.p = clamp(semis, -12, 12);
+  }
+
+  setRegionRev(rIdx, rev) {
+    const fx = this.session.slices.fx[rIdx];
+    if (fx) fx.v = !!rev;
+  }
+
+  resetRegion(rIdx) {
+    if (this.session.slices.fx[rIdx]) this.session.slices.fx[rIdx] = { p: 0, v: false };
+    if (this.session.slices.mutes[rIdx] !== undefined) this.session.slices.mutes[rIdx] = false;
+    this.revCache.delete(rIdx);
+  }
+
+  regionRevBuf(rIdx) {
+    const reg = this.regions[rIdx];
+    if (!reg) return null;
+    const key = reg.s.toFixed(4) + ':' + reg.e.toFixed(4) + ':' + this.sliceBuf.duration.toFixed(3);
+    const hit = this.revCache.get(rIdx);
+    if (hit && hit.key === key) return hit.buf;
+    const buf = this.reversedSlice(this.sliceBuf, reg.s, reg.e - reg.s);
+    this.revCache.set(rIdx, { key, buf });
+    return buf;
+  }
+
+  srcBpmOf() {
+    return this.sliceBuf === this.mixBuf ? SRC_BPM : (this.editorBpm || this.session.bpm);
+  }
+
+  /** Preview one region at native pitch (times its per-region pitch). */
+  triggerRegion(rIdx, vel = 1) {
+    const reg = this.regions[rIdx];
+    if (!reg || !this.sliceBus) return;
+    const fx = this.regionFx(rIdx);
+    const c = this.ctx;
+    const src = c.createBufferSource();
+    src.buffer = fx.v ? this.regionRevBuf(rIdx) : this.sliceBuf;
+    if (!src.buffer) return;
+    const rate = Math.pow(2, fx.p / 12);
+    src.playbackRate.value = rate;
+    const g = c.createGain();
+    const t = c.currentTime + 0.001;
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(0.9 * vel, t + 0.001);
+    src.connect(g);
+    g.connect(this.sliceBus);
+    src.start(t, fx.v ? 0 : reg.s, (reg.e - reg.s) / rate + 0.05);
+    src.onended = () => { try { g.disconnect(); } catch { /* already gone */ } };
+  }
+
+  scheduleRegion(rIdx, t, rate) {
+    const reg = this.regions[rIdx];
+    if (!reg) return;
+    const fx = this.regionFx(rIdx);
+    const c = this.ctx;
+    const src = c.createBufferSource();
+    src.buffer = fx.v ? this.regionRevBuf(rIdx) : this.sliceBuf;
+    if (!src.buffer) return;
+    src.playbackRate.value = rate;
+    const g = c.createGain();
+    const durReal = (reg.e - reg.s) / rate;
+    const end = t + durReal;
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(0.9, t + 0.001);
+    g.gain.setValueAtTime(0.9, Math.max(t + 0.001, end - 0.003));
+    g.gain.linearRampToValueAtTime(0, end);
+    src.connect(g);
+    g.connect(this.sliceBus);
+    src.start(t, fx.v ? 0 : reg.s, durReal + 0.05);
+    this.seqSrcs.add(src);
+    src.onended = () => {
+      this.seqSrcs.delete(src);
+      try { g.disconnect(); } catch { /* already gone */ }
+    };
+  }
+
+  startSeq() {
+    if (this.seqPlaying || !this.ready) return;
+    this.seqPlaying = true;
+    this.seqPos = 0;
+    this.seqCur = null;
+    this.seqNextT = this.ctx.currentTime + 0.06;
+    this.seqTimer = setInterval(() => this.pumpSeq(), 25);
+    this.pumpSeq();
+    this.emit('seq', { playing: true });
+  }
+
+  stopSeq() {
+    if (!this.seqPlaying) return;
+    this.seqPlaying = false;
+    clearInterval(this.seqTimer);
+    this.seqTimer = null;
+    for (const src of this.seqSrcs) {
+      try { src.stop(); } catch { /* already stopped */ }
     }
-    rt.rate = Math.pow(2, (st.p || 0) / 12);
-    rt.rev = !!st.v;
-    rt.revBuf = rt.rev && rt.dur > 0 ? this.reversedSlice(rt.buf, rt.off, rt.dur) : null;
-    return rt;
+    this.seqSrcs.clear();
+    this.seqCur = null;
+    this.emit('seq', { playing: false });
+  }
+
+  pumpSeq() {
+    if (!this.seqPlaying) return;
+    const ahead = this.ctx.currentTime + 0.12;
+    const order = this.currentOrder();
+    if (!order.length) return;
+    let guard = 0;
+    while (this.seqNextT < ahead && guard++ < 64) {
+      const pos = this.seqPos % order.length;
+      const rIdx = order[pos];
+      const reg = this.regions[rIdx];
+      const fx = this.regionFx(rIdx);
+      const rate = (this.session.bpm / this.srcBpmOf()) * Math.pow(2, fx.p / 12);
+      const durReal = (reg.e - reg.s) / rate;
+      if (!this.session.slices.mutes[rIdx]) this.scheduleRegion(rIdx, this.seqNextT, rate);
+      this.seqCur = { regionIdx: rIdx, orderPos: pos, t0: this.seqNextT, t1: this.seqNextT + durReal };
+      this.seqNextT += durReal;
+      this.seqPos++;
+    }
   }
 
   equalRegions(buf, n = 64) {
@@ -429,7 +569,6 @@ export class Engine {
     if (bounds.length < 3) return this.equalRegions(buf);
     let regions = [];
     for (let i = 0; i < bounds.length - 1; i++) regions.push({ s: bounds[i], e: bounds[i + 1] });
-    // merge micro-slivers into their successor so every region is playable
     for (let i = 0; i < regions.length - 1; i++) {
       if (regions[i].e - regions[i].s < 0.025) {
         regions[i + 1].s = regions[i].s;
@@ -459,6 +598,7 @@ export class Engine {
   initEditorSource() {
     this.sliceBuf = this.mixBuf;
     this.editorName = '';
+    this.editorBpm = SRC_BPM;
     const saved = this.session.slices.regions;
     if (Array.isArray(saved) && saved.length) {
       this.regions = saved.filter((r) => r.e > r.s).map((r) => ({ s: clamp(r.s, 0, this.mixBuf.duration), e: clamp(r.e, 0, this.mixBuf.duration) }));
@@ -466,26 +606,28 @@ export class Engine {
     } else {
       this.regions = this.autoRegions(this.mixBuf);
     }
+    this.revCache.clear();
   }
 
-  setEditorSample(buf, name = '') {
+  setEditorSample(buf, name = '', bpm = null) {
     this.sliceBuf = buf;
     this.editorName = name;
+    this.editorBpm = bpm || this.session.bpm;
     this.regions = this.autoRegions(buf);
     this.session.slices.regions = null;
-    this.rebuildAllPads();
+    this.revCache.clear();
   }
 
   autoSlice(thrDb) {
     this.regions = this.autoRegions(this.sliceBuf, thrDb);
     if (this.sliceBuf === this.mixBuf) this.session.slices.regions = this.regions.map((r) => ({ ...r }));
-    this.rebuildAllPads();
+    this.revCache.clear();
   }
 
   resetRegions() {
     this.regions = this.autoRegions(this.sliceBuf);
     if (this.sliceBuf === this.mixBuf) this.session.slices.regions = null;
-    this.rebuildAllPads();
+    this.revCache.clear();
   }
 
   setRegionBoundary(idx, which, sec) {
@@ -503,7 +645,7 @@ export class Engine {
       if (hi > lo) reg.e = clamp(sec, lo, hi);
     }
     if (this.sliceBuf === this.mixBuf) this.session.slices.regions = this.regions.map((r) => ({ ...r }));
-    this.rebuildAllPads();
+    this.revCache.delete(idx);
   }
 
   reversedSlice(buf, off, dur) {
@@ -518,63 +660,6 @@ export class Engine {
       for (let i = 0; i < len; i++) y[i] = x[start + len - 1 - i];
     }
     return out;
-  }
-
-  rebuildPad(i) {
-    this.padRt[i] = this.buildPad(i);
-  }
-
-  triggerPad(i, vel = 1) {
-    const rt = this.padRt[i];
-    if (!rt || !rt.buf || !this.sliceBus) return;
-    const c = this.ctx;
-    const src = c.createBufferSource();
-    src.buffer = rt.rev ? rt.revBuf : rt.buf;
-    src.playbackRate.value = rt.rate;
-    const g = c.createGain();
-    const t = c.currentTime + 0.001;
-    g.gain.setValueAtTime(0, t);
-    g.gain.linearRampToValueAtTime(0.9 * vel, t + 0.001);
-    src.connect(g);
-    g.connect(this.sliceBus);
-    src.start(t, rt.rev ? 0 : rt.off, rt.dur / rt.rate + 0.05);
-    src.onended = () => { try { g.disconnect(); } catch { /* already gone */ } };
-  }
-
-  setPadPitch(i, semis) {
-    this.session.slices.pads[i].p = clamp(semis, -12, 12);
-    this.rebuildPad(i);
-  }
-
-  setPadRev(i, rev) {
-    this.session.slices.pads[i].v = !!rev;
-    this.rebuildPad(i);
-  }
-
-  loadSample(i, buf, name = '') {
-    this.customSlice.set(i, { buf, off: 0, dur: buf.duration, name });
-    this.session.slices.pads[i].c = true;
-    this.rebuildPad(i);
-  }
-
-  resetPad(i) {
-    this.customSlice.delete(i);
-    this.session.slices.pads[i] = { g: i, p: 0, v: false, c: false };
-    this.rebuildPad(i);
-  }
-
-  swapPads(a, b) {
-    if (a === b) return;
-    const sp = this.session.slices.pads;
-    const tmp = sp[a];
-    sp[a] = sp[b];
-    sp[b] = tmp;
-    const ca = this.customSlice.get(a);
-    const cb = this.customSlice.get(b);
-    if (cb) this.customSlice.set(a, cb); else this.customSlice.delete(a);
-    if (ca) this.customSlice.set(b, ca); else this.customSlice.delete(b);
-    this.rebuildPad(a);
-    this.rebuildPad(b);
   }
 
   peaksOf(buf, off, dur, n = 48) {
@@ -720,7 +805,6 @@ export class Engine {
     this.masterGain.gain.setTargetAtTime(this.session.master, this.ctx.currentTime, 0.015);
     this.applyMasterFx();
     if (!this.sliceBuf || this.sliceBuf === this.mixBuf) this.initEditorSource();
-    this.rebuildAllPads();
   }
 
   driveCurve(amount) {

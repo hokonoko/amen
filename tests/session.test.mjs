@@ -131,20 +131,32 @@ test('randomizePartFx stays in musical ranges', () => {
   }
 });
 
-test('slice pads sanitize and clamp', () => {
+test('slices sanitize, order/mutes/fx and legacy pad migration', () => {
   const d = defaultSession();
   assert.equal(d.mode, 'parts');
-  assert.equal(d.slices.pads.length, 64);
-  assert.equal(d.slices.pads[17].g, 17);
+  assert.equal(d.slices.fx.length, 64);
+  assert.equal(d.slices.mutes.length, 64);
+  assert.equal(d.slices.order, null);
   const decoded = decodeSession(encodeSession({
     mode: 'slices',
-    slices: { bank: 9, pads: [{ o: 99, p: 99, r: 1, c: 1 }] },
+    slices: {
+      bank: 9,
+      regions: [{ s: 0, e: 0.5 }, { s: 2, e: 1 }],
+      order: [3, 1, 99, 3],
+      mutes: [true],
+      fx: [{ p: 99, v: 1 }],
+    },
   }));
   assert.equal(decoded.mode, 'slices');
   assert.equal(decoded.slices.bank, 0);
-  assert.equal(decoded.slices.pads[0].g, 63);
-  assert.equal(decoded.slices.pads[0].p, 12);
-  assert.equal(decoded.slices.pads[0].v, true);
+  assert.equal(decoded.slices.regions.length, 1);
+  assert.deepEqual(decoded.slices.order, [3, 1, 63, 3]);
+  assert.equal(decoded.slices.mutes[0], true);
+  assert.equal(decoded.slices.fx[0].p, 12);
+  assert.equal(decoded.slices.fx[0].v, true);
+  const legacy = decodeSession(encodeSession({ slices: { pads: [{ g: 5, p: -3, v: true }] } }));
+  assert.equal(legacy.slices.fx[5].p, -3);
+  assert.equal(legacy.slices.fx[5].v, true);
 });
 
 test('engine and app modules parse', () => {
