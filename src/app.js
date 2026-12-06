@@ -475,6 +475,55 @@ function buildMasterFx(panel) {
     sliderRow(block, t('rate'), 0.02, 4, 0.02, () => fx.phaser.rate, (v) => { fx.phaser.rate = v; applyMfx(); }, (v) => v.toFixed(2) + ' Hz');
     sliderRow(block, t('mix'), 0, 1, 0.01, () => fx.phaser.mix, (v) => { fx.phaser.mix = v; applyMfx(); }, pct);
   });
+
+  mfBlock(panel, t('fxEq'), () => fx.eq.on, () => { fx.eq.on = !fx.eq.on; applyMfx(); }, (block) => {
+    const db = (v) => (v > 0 ? '+' : '') + v.toFixed(1) + ' dB';
+    sliderRow(block, t('eqLow'), -12, 12, 0.5, () => fx.eq.low, (v) => { fx.eq.low = v; applyMfx(); }, db);
+    sliderRow(block, t('eqMid'), -12, 12, 0.5, () => fx.eq.mid, (v) => { fx.eq.mid = v; applyMfx(); }, db);
+    sliderRow(block, t('eqHigh'), -12, 12, 0.5, () => fx.eq.high, (v) => { fx.eq.high = v; applyMfx(); }, db);
+  });
+
+  mfBlock(panel, t('fxFlanger'), () => fx.flanger.on, () => { fx.flanger.on = !fx.flanger.on; applyMfx(); }, (block) => {
+    sliderRow(block, t('rate'), 0.02, 5, 0.02, () => fx.flanger.rate, (v) => { fx.flanger.rate = v; applyMfx(); }, (v) => v.toFixed(2) + ' Hz');
+    sliderRow(block, t('feedback'), 0, 0.85, 0.01, () => fx.flanger.fb, (v) => { fx.flanger.fb = v; applyMfx(); }, pct);
+    sliderRow(block, t('mix'), 0, 1, 0.01, () => fx.flanger.mix, (v) => { fx.flanger.mix = v; applyMfx(); }, pct);
+  });
+
+  mfBlock(panel, t('fxTremolo'), () => fx.tremolo.on, () => { fx.tremolo.on = !fx.tremolo.on; applyMfx(); }, (block) => {
+    sliderRow(block, t('rate'), 0.1, 12, 0.1, () => fx.tremolo.rate, (v) => { fx.tremolo.rate = v; applyMfx(); }, (v) => v.toFixed(1) + ' Hz');
+    sliderRow(block, t('depth'), 0, 1, 0.01, () => fx.tremolo.depth, (v) => { fx.tremolo.depth = v; applyMfx(); }, pct);
+  });
+
+  mfBlock(panel, t('fxDuck'), () => fx.duck.on, () => { fx.duck.on = !fx.duck.on; applyMfx(); }, (block) => {
+    const row = document.createElement('div');
+    row.className = 'fx-row';
+    const lab = document.createElement('div');
+    lab.className = 'fx-label';
+    lab.innerHTML = '<span>' + t('delayTime') + '</span><span class="fx-val">' + ['1/4', '1/8', '1/2'][fx.duck.div] + '</span>';
+    const sel = document.createElement('select');
+    sel.className = 'sel sel-wide';
+    ['1/4', '1/8', '1/2'].forEach((label, i) => {
+      const o = document.createElement('option');
+      o.value = String(i);
+      o.textContent = label;
+      sel.appendChild(o);
+    });
+    sel.value = String(fx.duck.div);
+    sel.addEventListener('change', () => {
+      fx.duck.div = parseInt(sel.value, 10);
+      lab.querySelector('.fx-val').textContent = ['1/4', '1/8', '1/2'][fx.duck.div];
+      applyMfx();
+      markDirty();
+    });
+    row.appendChild(lab);
+    row.appendChild(sel);
+    block.appendChild(row);
+    sliderRow(block, t('depth'), 0, 1, 0.01, () => fx.duck.depth, (v) => { fx.duck.depth = v; applyMfx(); }, pct);
+  });
+
+  mfBlock(panel, t('fxWidener'), () => fx.widener.on, () => { fx.widener.on = !fx.widener.on; applyMfx(); }, (block) => {
+    sliderRow(block, t('width'), 0, 2, 0.02, () => fx.widener.width, (v) => { fx.widener.width = v; applyMfx(); }, (v) => Math.round(v * 100) + '%');
+  });
 }
 
 function buildMidiLearn() {
@@ -976,7 +1025,7 @@ function toggleMuteAt(rIdx) {
 function setMode(m) {
   session.mode = m === 'slices' ? 'slices' : 'parts';
   if (session.mode === 'parts' && engine.seqPlaying) engine.stopSeq();
-  if (session.mode === 'slices' && isPlaying) engine.stop();
+  if (session.mode === 'slices') engine.stop();
   $('modeParts').classList.toggle('on', session.mode === 'parts');
   $('modeSlices').classList.toggle('on', session.mode === 'slices');
   $('stepGrid').hidden = session.mode !== 'parts';
@@ -1245,19 +1294,33 @@ function wireSlices() {
   });
 }
 
+function stopEverything() {
+  stopSliceRetrig();
+  engine.stopSeq();
+  engine.stop();
+}
+
+async function toggleTransport() {
+  await engine.ctx.resume();
+  if (session.mode === 'slices') {
+    if (engine.seqPlaying) {
+      engine.stopSeq();
+      stopSliceRetrig();
+    } else {
+      engine.startSeq();
+    }
+  } else if (isPlaying) {
+    engine.stop();
+    stopSliceRetrig();
+  } else {
+    engine.play();
+  }
+  updatePlayBtn();
+}
+
 function wireTransport() {
-  $('btnPlay').addEventListener('click', async () => {
-    await engine.ctx.resume();
-    if (session.mode === 'slices') {
-      if (engine.seqPlaying) engine.stopSeq();
-      else engine.startSeq();
-    } else if (isPlaying) engine.stop();
-    else engine.play();
-  });
-  $('btnStop').addEventListener('click', () => {
-    if (session.mode === 'slices') engine.stopSeq();
-    else engine.stop();
-  });
+  $('btnPlay').addEventListener('click', () => toggleTransport());
+  $('btnStop').addEventListener('click', () => stopEverything());
 
   const setBpm = (v) => {
     engine.setBpm(v);
@@ -1566,11 +1629,7 @@ function wireKeyboard() {
     const k = e.key.toLowerCase();
     if (e.key === ' ') {
       e.preventDefault();
-      if (engine.ready) {
-        if (session.mode === 'slices') { if (engine.seqPlaying) engine.stopSeq(); else engine.startSeq(); }
-        else if (isPlaying) engine.stop();
-        else engine.play();
-      }
+      if (engine.ready) void toggleTransport();
       return;
     }
     if (session.mode === 'slices') {

@@ -46,6 +46,11 @@ function masterFxState() {
     reverb: { on: false, size: 1.8, mix: 0.3 },
     chorus: { on: false, rate: 0.4, mix: 0.4 },
     phaser: { on: false, rate: 0.25, mix: 0.5 },
+    flanger: { on: false, rate: 0.3, fb: 0.45, mix: 0.4 },
+    tremolo: { on: false, rate: 6, depth: 0.5 },
+    duck: { on: false, depth: 0.7, div: 0 },
+    eq: { on: false, low: 0, mid: 0, high: 0 },
+    widener: { on: false, width: 1.4 },
   };
 }
 
@@ -249,6 +254,32 @@ function sanitize(input) {
         fx.phaser.on = !!src.phaser.on;
         fx.phaser.rate = num(src.phaser.rate, 0.25, 0.02, 4);
         fx.phaser.mix = num(src.phaser.mix, 0.5, 0, 1);
+      }
+      if (src.flanger) {
+        fx.flanger.on = !!src.flanger.on;
+        fx.flanger.rate = num(src.flanger.rate, 0.3, 0.02, 5);
+        fx.flanger.fb = num(src.flanger.fb, 0.45, 0, 0.85);
+        fx.flanger.mix = num(src.flanger.mix, 0.4, 0, 1);
+      }
+      if (src.tremolo) {
+        fx.tremolo.on = !!src.tremolo.on;
+        fx.tremolo.rate = num(src.tremolo.rate, 6, 0.1, 12);
+        fx.tremolo.depth = num(src.tremolo.depth, 0.5, 0, 1);
+      }
+      if (src.duck) {
+        fx.duck.on = !!src.duck.on;
+        fx.duck.depth = num(src.duck.depth, 0.7, 0, 1);
+        fx.duck.div = [0, 1, 2].includes(src.duck.div | 0) ? src.duck.div | 0 : 0;
+      }
+      if (src.eq) {
+        fx.eq.on = !!src.eq.on;
+        fx.eq.low = num(src.eq.low, 0, -12, 12);
+        fx.eq.mid = num(src.eq.mid, 0, -12, 12);
+        fx.eq.high = num(src.eq.high, 0, -12, 12);
+      }
+      if (src.widener) {
+        fx.widener.on = !!src.widener.on;
+        fx.widener.width = num(src.widener.width, 1.4, 0, 2);
       }
     } else if (s.masterCrush > 0) {
       // migrate the pre-masterFx masterCrush slider

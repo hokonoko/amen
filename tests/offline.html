@@ -110,6 +110,16 @@ try {
     s.masterFx.chorus.mix = 0.4;
     s.masterFx.phaser.on = true;
     s.masterFx.phaser.mix = 0.5;
+    s.masterFx.eq.on = true;
+    s.masterFx.eq.low = 4;
+    s.masterFx.eq.high = 3;
+    s.masterFx.flanger.on = true;
+    s.masterFx.flanger.mix = 0.4;
+    s.masterFx.tremolo.on = true;
+    s.masterFx.tremolo.depth = 0.5;
+    s.masterFx.duck.on = true;
+    s.masterFx.widener.on = true;
+    s.masterFx.widener.width = 1.6;
   });
   const plainLong = await render(5.4, (s) => { for (const q of PARTS) s.parts[q].solo = q === 'snare'; });
   const phraseSnare = await render(5.4, (s) => {

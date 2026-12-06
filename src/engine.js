@@ -9,6 +9,7 @@ export const LOOKAHEAD = 0.1; // s of pattern scheduling horizon
 export const TICK_MS = 25; // scheduler interval
 export const BIN = 64; // envelope bin, frames
 export const SRC_BPM = 138; // native tempo of the source break
+const DUCK_DIVS = [1, 0.5, 2]; // duck cycle length in beats: 1/4, 1/8, 1/2
 
 const MACRO_HORIZON = 0.04; // s — macros react faster than the pattern
 const HIDDEN_HORIZON = 1.5; // s — background tabs throttle timers to 1 Hz
@@ -294,6 +295,23 @@ export class Engine {
     this.phLfo.connect(this.phLfoGain);
     for (const ap of this.phStages) this.phLfoGain.connect(ap.frequency);
     this.phLfo.start();
+
+    // Flanger: short swept delay with resonant feedback.
+    this.flIn = G(1);
+    this.flDly = c.createDelay(0.05);
+    this.flDly.delayTime.value = 0.0032;
+    this.flFb = G(0.45);
+    this.flWet = G(0);
+    this.flLfo = c.createOscillator();
+    this.flLfo.type = 'sine';
+    this.flLfo.frequency.value = 0.3;
+    this.flLfoGain = G(0.0016);
+    this.flLfo.connect(this.flLfoGain);
+    this.flLfoGain.connect(this.flDly.delayTime);
+    this.flLfo.start();
+    chain(this.fxSend, this.flIn, this.flDly);
+    chain(this.flDly, this.flFb, this.flIn);
+    chain(this.flDly, this.flWet, this.wetSum);
   }
 
   makeImpulse(sec) {
@@ -342,6 +360,38 @@ export class Engine {
     for (const { osc } of this.chLfos) osc.frequency.setTargetAtTime(fx.chorus.rate, now, tc);
     this.phWet.gain.setTargetAtTime(fx.phaser.on ? fx.phaser.mix : 0, now, tc);
     this.phLfo.frequency.setTargetAtTime(fx.phaser.rate, now, tc);
+    this.flWet.gain.setTargetAtTime(fx.flanger.on ? fx.flanger.mix : 0, now, tc);
+    this.flFb.gain.setTargetAtTime(clamp(fx.flanger.fb, 0, 0.9), now, tc);
+    this.flLfo.frequency.setTargetAtTime(fx.flanger.rate, now, tc);
+    this.tremLfo.frequency.setTargetAtTime(fx.tremolo.rate, now, tc);
+    this.tremLfoGain.gain.setTargetAtTime(fx.tremolo.on ? fx.tremolo.depth / 2 : 0, now, tc);
+    this.tremGain.gain.setTargetAtTime(fx.tremolo.on ? 1 - fx.tremolo.depth / 2 : 1, now, tc);
+    if (!fx.duck.on) {
+      this.duckGain.gain.setTargetAtTime(1, now, 0.01);
+      this.duckNext = 0;
+    }
+    this.eqLow.gain.setTargetAtTime(fx.eq.on ? fx.eq.low : 0, now, tc);
+    this.eqMid.gain.setTargetAtTime(fx.eq.on ? fx.eq.mid : 0, now, tc);
+    this.eqHigh.gain.setTargetAtTime(fx.eq.on ? fx.eq.high : 0, now, tc);
+    const wideW = fx.widener.on ? fx.widener.width : 1;
+    this.gSideL.gain.setTargetAtTime(wideW, now, tc);
+    this.gSideR.gain.setTargetAtTime(-wideW, now, tc);
+  }
+
+  pumpDuck() {
+    const fx = this.session.masterFx && this.session.masterFx.duck;
+    if (!fx || !fx.on) return;
+    const beat = (60 / this.session.bpm) * DUCK_DIVS[fx.div | 0];
+    const now = this.ctx.currentTime;
+    if (!this.duckNext || this.duckNext < now) this.duckNext = Math.ceil(now / beat) * beat;
+    let guard = 0;
+    while (this.duckNext < now + 0.12 && guard++ < 32) {
+      const t = this.duckNext;
+      const g = this.duckGain.gain;
+      g.setTargetAtTime(1 - fx.depth, t, 0.004);
+      g.setTargetAtTime(1, t + beat * 0.18, Math.max(0.01, beat * 0.22));
+      this.duckNext += beat;
+    }
   }
 
   makeMixdown() {
@@ -785,7 +835,51 @@ export class Engine {
     this.analyser.fftSize = 2048;
     this.out = G(1);
     this.fxSend = G(1); // junction: dry continues to tapeGain, wet branches tap here
-    chain(this.bus, this.mFilter, this.mDrive, this.mDriveGain, this.masterCrush || G(), this.masterGain, this.limiter, this.postGain, this.fxSend, this.clipIn, this.clip, this.tapeGain, this.analyser, this.out, c.destination);
+    this.eqLow = c.createBiquadFilter();
+    this.eqLow.type = 'lowshelf';
+    this.eqLow.frequency.value = 200;
+    this.eqMid = c.createBiquadFilter();
+    this.eqMid.type = 'peaking';
+    this.eqMid.frequency.value = 1000;
+    this.eqMid.Q.value = 0.9;
+    this.eqHigh = c.createBiquadFilter();
+    this.eqHigh.type = 'highshelf';
+    this.eqHigh.frequency.value = 8000;
+    this.tremGain = G(1);
+    this.tremLfo = c.createOscillator();
+    this.tremLfo.type = 'sine';
+    this.tremLfo.frequency.value = 6;
+    this.tremLfoGain = G(0);
+    this.tremLfo.connect(this.tremLfoGain);
+    this.tremLfoGain.connect(this.tremGain.gain);
+    this.tremLfo.start();
+    this.duckGain = G(1);
+    this.duckNext = 0;
+    this.duckTimer = setInterval(() => this.pumpDuck(), 25);
+    this.wideIn = G(1);
+    this.wideSplit = c.createChannelSplitter(2);
+    this.wmL = G(0.5); this.wmR = G(0.5); this.wmSum = G(1);
+    this.wsL = G(0.5); this.wsR = G(-0.5); this.wsSum = G(1);
+    this.gSideL = G(1); this.gSideR = G(-1);
+    this.wOutL = G(1); this.wOutR = G(1);
+    this.wMerge = c.createChannelMerger(2);
+    chain(this.wideIn, this.wideSplit);
+    this.wideSplit.connect(this.wmL, 0);
+    this.wideSplit.connect(this.wsL, 0);
+    this.wideSplit.connect(this.wmR, 1);
+    this.wideSplit.connect(this.wsR, 1);
+    chain(this.wmL, this.wmSum);
+    chain(this.wmR, this.wmSum);
+    chain(this.wsL, this.wsSum);
+    chain(this.wsR, this.wsSum);
+    chain(this.wmSum, this.wOutL);
+    chain(this.wsSum, this.gSideL, this.wOutL);
+    chain(this.wmSum, this.wOutR);
+    chain(this.wsSum, this.gSideR, this.wOutR);
+    this.wOutL.connect(this.wMerge, 0, 0);
+    this.wOutR.connect(this.wMerge, 0, 1);
+    chain(this.bus, this.mFilter, this.mDrive, this.mDriveGain, this.masterCrush || G(), this.eqLow, this.eqMid, this.eqHigh, this.masterGain, this.limiter, this.postGain, this.fxSend, this.clipIn, this.clip, this.tremGain, this.duckGain, this.wideIn);
+    chain(this.wMerge, this.tapeGain, this.analyser, this.out, c.destination);
     this.wetSum = G(1); // all wet branches sum here, before the safety clipper
     chain(this.wetSum, this.clipIn);
     this.buildMasterWet(c, G);
@@ -1087,6 +1181,7 @@ export class Engine {
   }
 
   stop() {
+    if (this.seqPlaying) this.stopSeq();
     if (!this.playing) return;
     const now = this.ctx.currentTime;
     this.playing = false;
