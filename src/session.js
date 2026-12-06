@@ -29,6 +29,10 @@ function partState(gainDb) {
   };
 }
 
+function slicePadState() {
+  return Array.from({ length: 64 }, (_, i) => ({ o: i, p: 0, r: false, c: false }));
+}
+
 function masterFxState() {
   return {
     filterOn: false,
@@ -56,6 +60,8 @@ export function defaultSession() {
     masterCrush: 0,
     masterFx: masterFxState(),
     focus: 'all',
+    mode: 'parts',
+    slices: { bank: 0, pads: slicePadState() },
     parts: {
       kick: partState(0),
       snare: partState(0),
@@ -252,6 +258,21 @@ function sanitize(input) {
     s.masterFx = fx;
   }
   s.focus = input.focus === 'all' || PARTS.includes(input.focus) ? input.focus : 'all';
+  s.mode = input.mode === 'slices' ? 'slices' : 'parts';
+  if (input.slices && typeof input.slices === 'object') {
+    s.slices.bank = [0, 1, 2, 3].includes(input.slices.bank | 0) ? input.slices.bank | 0 : 0;
+    if (Array.isArray(input.slices.pads)) {
+      for (let i = 0; i < 64; i++) {
+        const src = input.slices.pads[i];
+        if (!src || typeof src !== 'object') continue;
+        const t = s.slices.pads[i];
+        t.o = clamp(Math.round(num(src.o, i, -1, 63)), -1, 63);
+        t.p = num(src.p, 0, -12, 12);
+        t.r = !!src.r;
+        t.c = !!src.c;
+      }
+    }
+  }
   for (const p of PARTS) {
     const src = input.parts && input.parts[p];
     if (!src) continue;

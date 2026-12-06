@@ -131,6 +131,22 @@ test('randomizePartFx stays in musical ranges', () => {
   }
 });
 
+test('slice pads sanitize and clamp', () => {
+  const d = defaultSession();
+  assert.equal(d.mode, 'parts');
+  assert.equal(d.slices.pads.length, 64);
+  assert.equal(d.slices.pads[17].o, 17);
+  const decoded = decodeSession(encodeSession({
+    mode: 'slices',
+    slices: { bank: 9, pads: [{ o: 99, p: 99, r: 1, c: 1 }] },
+  }));
+  assert.equal(decoded.mode, 'slices');
+  assert.equal(decoded.slices.bank, 0);
+  assert.equal(decoded.slices.pads[0].o, 63);
+  assert.equal(decoded.slices.pads[0].p, 12);
+  assert.equal(decoded.slices.pads[0].r, true);
+});
+
 test('engine and app modules parse', () => {
   for (const f of ['src/engine.js', 'src/app.js', 'src/session.js', 'src/wav.js', 'sw.js']) {
     execFileSync(process.execPath, ['--check', f], { stdio: 'pipe' });

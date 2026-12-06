@@ -731,6 +731,220 @@ function startThrows() {
   }, 50);
 }
 
+
+// ------------------------------------------------------------ slice pads
+
+const PAD_KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', 'q', 'w', 'e', 'u', 'i', 'o'];
+let selPad = 0;
+let swapSrc = null;
+let swapArmed = false;
+const padEls = [];
+
+function buildPads() {
+  const grid = $('padGrid');
+  grid.innerHTML = '';
+  padEls.length = 0;
+  for (let k = 0; k < 16; k++) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'pad';
+    btn.dataset.pos = String(k);
+    btn.innerHTML = '<span class="pad-num"></span><span class="pad-key">' + PAD_KEYS[k].toUpperCase() + '</span><canvas width="112" height="30"></canvas><span class="pad-name"></span>';
+    btn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      onPadPress(session.slices.bank * 16 + k);
+    });
+    btn.addEventListener('dragover', (e) => e.preventDefault());
+    btn.addEventListener('drop', (e) => {
+      e.preventDefault();
+      const file = e.dataTransfer && e.dataTransfer.files[0];
+      if (file) loadFileIntoPad(file, session.slices.bank * 16 + k, false);
+    });
+    grid.appendChild(btn);
+    padEls.push(btn);
+  }
+}
+
+function padNo(i) {
+  return String(i + 1).padStart(2, '0');
+}
+
+function flashPad(i) {
+  const el = padEls[i % 16];
+  if (!el) return;
+  el.classList.add('flash');
+  setTimeout(() => el.classList.remove('flash'), 130);
+}
+
+function onPadPress(i) {
+  if (swapArmed) {
+    if (swapSrc === null) {
+      swapSrc = i;
+      selectPad(i, false);
+      engine.triggerPad(i);
+      flashPad(i);
+      refreshPads();
+      return;
+    }
+    engine.swapPads(swapSrc, i);
+    setStatus(t('padSwapped', { a: padNo(swapSrc), b: padNo(i) }));
+    swapSrc = null;
+    swapArmed = false;
+    $('btnPadSwap').classList.remove('on');
+    selectPad(i, false);
+    refreshPads();
+    markDirty();
+    return;
+  }
+  selectPad(i, false);
+  engine.triggerPad(i);
+  flashPad(i);
+  refreshPads();
+}
+
+function selectPad(i, redraw = true) {
+  selPad = i;
+  syncPadControls();
+  if (redraw) refreshPads();
+}
+
+function syncPadControls() {
+  const st = session.slices.pads[selPad];
+  if (!st) return;
+  $('padPitch').value = String(st.p);
+  $('pitchVal').textContent = (st.p >= 0 ? '+' : '') + st.p.toFixed(1) + ' st';
+  $('btnPadRev').classList.toggle('on-rev', !!st.r);
+  const rt = engine.padRt[selPad];
+  const nm = (rt && rt.name) || ('AMEN ' + padNo(st.o >= 0 ? st.o : selPad));
+  $('padReadout').textContent = 'PAD ' + padNo(selPad) + ' · ' + nm;
+}
+
+function refreshPads() {
+  const bank = session.slices.bank;
+  $$('.bank-btn').forEach((b) => b.classList.toggle('on', Number(b.dataset.bank) === bank));
+  for (let k = 0; k < 16; k++) {
+    const i = bank * 16 + k;
+    const el = padEls[k];
+    if (!el) continue;
+    const st = session.slices.pads[i];
+    el.classList.toggle('selected', i === selPad);
+    el.classList.toggle('swap-src', swapSrc === i);
+    el.classList.toggle('custom', !!(st.c && engine.customSlice.has(i)));
+    el.querySelector('.pad-num').textContent = padNo(i);
+    el.setAttribute('aria-label', t('padAria', { n: i + 1 }));
+    const rt = engine.padRt[i];
+    el.querySelector('.pad-name').textContent = rt ? (rt.name || ('AMEN ' + padNo(st.o >= 0 ? st.o : i))) : '';
+    drawPadWave(el.querySelector('canvas'), i);
+  }
+}
+
+function drawPadWave(canvas, i) {
+  if (!canvas || !engine.ready) return;
+  const rt = engine.padRt[i];
+  if (!rt || !rt.buf) return;
+  const g = canvas.getContext('2d');
+  const W = canvas.width;
+  const H = canvas.height;
+  const mid = H / 2;
+  g.clearRect(0, 0, W, H);
+  const { mins, maxs, n } = engine.peaksOf(rt.buf, rt.off, rt.dur, 56);
+  const custom = session.slices.pads[i].c && engine.customSlice.has(i);
+  g.fillStyle = custom ? '#37e0c8' : '#9aa3ab';
+  if (rt.rev) g.globalAlpha = 0.55;
+  const wpx = W / n;
+  for (let k = 0; k < n; k++) {
+    const x = rt.rev ? W - (k + 1) * wpx : k * wpx;
+    const y1 = mid - maxs[k] * mid * 0.95;
+    const y2 = mid - mins[k] * mid * 0.95;
+    g.fillRect(x, y1, Math.max(1, wpx - 0.5), Math.max(1, y2 - y1));
+  }
+  g.globalAlpha = 1;
+}
+
+async function loadFileIntoPad(file, padIndex, chop) {
+  try {
+    const ab = await file.arrayBuffer();
+    const buf = await engine.ctx.decodeAudioData(ab);
+    if (chop) {
+      engine.chopIntoBank(buf, session.slices.bank, file.name);
+      toast(t('fileChopped', { b: 'ABCD'[session.slices.bank] }));
+    } else {
+      engine.loadSample(padIndex, buf, file.name);
+      selectPad(padIndex, false);
+      toast(t('sampleLoaded', { n: padIndex + 1 }));
+    }
+    refreshPads();
+    syncPadControls();
+    markDirty();
+  } catch {
+    toast(t('decodeFailed'));
+  }
+}
+
+function setBank(b) {
+  session.slices.bank = clamp(b, 0, 3);
+  selPad = session.slices.bank * 16;
+  swapSrc = null;
+  refreshPads();
+  syncPadControls();
+  markDirty();
+}
+
+function setMode(m) {
+  session.mode = m === 'slices' ? 'slices' : 'parts';
+  $('modeParts').classList.toggle('on', session.mode === 'parts');
+  $('modeSlices').classList.toggle('on', session.mode === 'slices');
+  $('stepGrid').hidden = session.mode !== 'parts';
+  $('genRow').hidden = session.mode !== 'parts';
+  $('slicePanel').hidden = session.mode !== 'slices';
+  if (session.mode === 'slices') {
+    selPad = session.slices.bank * 16;
+    refreshPads();
+    syncPadControls();
+  }
+  markDirty();
+}
+
+function wireSlices() {
+  $('modeParts').addEventListener('click', () => setMode('parts'));
+  $('modeSlices').addEventListener('click', () => setMode('slices'));
+  $$('.bank-btn').forEach((b) => b.addEventListener('click', () => setBank(Number(b.dataset.bank))));
+  $('padPitch').addEventListener('input', (e) => {
+    engine.setPadPitch(selPad, parseFloat(e.target.value));
+    syncPadControls();
+    markDirty();
+  });
+  $('btnPadRev').addEventListener('click', () => {
+    engine.setPadRev(selPad, !session.slices.pads[selPad].r);
+    syncPadControls();
+    refreshPads();
+    markDirty();
+  });
+  let pendingChop = false;
+  $('btnPadLoad').addEventListener('click', () => { pendingChop = false; $('padFile').click(); });
+  $('btnPadChop').addEventListener('click', () => { pendingChop = true; $('padFile').click(); });
+  $('padFile').addEventListener('change', (e) => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    loadFileIntoPad(file, selPad, pendingChop);
+  });
+  $('btnPadSwap').addEventListener('click', () => {
+    swapArmed = !swapArmed;
+    swapSrc = null;
+    $('btnPadSwap').classList.toggle('on', swapArmed);
+    refreshPads();
+  });
+  $('btnPadReset').addEventListener('click', () => {
+    engine.resetPad(selPad);
+    refreshPads();
+    syncPadControls();
+    markDirty();
+    setStatus(t('padReset', { n: selPad + 1 }));
+  });
+  $('padGrid').addEventListener('dragover', (e) => e.preventDefault());
+}
+
 function wireTransport() {
   $('btnPlay').addEventListener('click', async () => {
     await engine.ctx.resume();
@@ -1014,6 +1228,14 @@ function onMidiMessage(e) {
     return;
   }
 
+  if (session.mode === 'slices' && isNoteOn && d1 >= 36 && d1 <= 51) {
+    const i = session.slices.bank * 16 + (d1 - 36);
+    selectPad(i, false);
+    engine.triggerPad(i, Math.max(0.2, d2 / 127));
+    flashPad(i);
+    refreshPads();
+    return;
+  }
   if (isNoteOn || isNoteOff) {
     const target = midiMap.notes[d1];
     if (target === undefined) return;
@@ -1042,6 +1264,22 @@ function wireKeyboard() {
       e.preventDefault();
       if (engine.ready) (isPlaying ? engine.stop() : engine.play());
       return;
+    }
+    if (session.mode === 'slices') {
+      const pi = PAD_KEYS.indexOf(k);
+      if (pi >= 0) {
+        const i = session.slices.bank * 16 + pi;
+        selectPad(i, false);
+        engine.triggerPad(i);
+        flashPad(i);
+        refreshPads();
+        return;
+      }
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        setBank(session.slices.bank + (e.key === 'ArrowRight' ? 1 : -1));
+        return;
+      }
     }
     if (k >= '1' && k <= '4') { setFocus(PARTS[Number(k) - 1]); return; }
     if (k === '0') { setFocus('all'); return; }
@@ -1277,6 +1515,7 @@ function refreshAll() {
   $('focusTag').textContent = focusLabel();
   $('focusReadout').textContent = t('focusIs', { label: focusLabel() });
   buildFxPanel();
+  setMode(session.mode);
 }
 
 function wireEngineEvents() {
@@ -1342,6 +1581,7 @@ function setLangUi(lang) {
   $('focusTag').textContent = focusLabel();
   $('focusReadout').textContent = t('focusIs', { label: focusLabel() });
   buildMidiLearn();
+  refreshPads();
   if (take) renderTakeInfo();
   $('posReadout').textContent = t('posReadout', { bar: 1, beat: 1, step: '01' });
   setStatus(t('languageToast'));
@@ -1352,6 +1592,7 @@ async function boot() {
   buildGrid();
   buildMacros();
   buildMidiLearn();
+  buildPads();
   fillPresets();
   wireTransport();
   wireRecording();
@@ -1359,6 +1600,7 @@ async function boot() {
   wireKeyboard();
   wireMidi();
   wireGen();
+  wireSlices();
   startThrows();
   wireEngineEvents();
   setLang(getLang());

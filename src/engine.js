@@ -139,6 +139,10 @@ export class Engine {
     this.timer = null;
     this.meterBuf = new Float32Array(2048);
     this.driveCurves = new Map();
+    this.mixBuf = null;
+    this.sliceBus = null;
+    this.padRt = [];
+    this.customSlice = new Map();
     this.t0 = 0;
     this.pos0 = 0;
     this.rate = 1;
@@ -192,6 +196,7 @@ export class Engine {
     this.srcDur = this.buf.fwd.kick.duration;
     this.barBuf = this.srcDur / SRC_BARS;
     this.stepBuf = this.barBuf / STEPS_PER_BAR;
+    this.mixBuf = this.makeMixdown();
     this.build();
     this.syncFromSession();
     this.ready = true;
@@ -328,6 +333,157 @@ export class Engine {
     this.phLfo.frequency.setTargetAtTime(fx.phaser.rate, now, tc);
   }
 
+  makeMixdown() {
+    const c = this.ctx;
+    const ref = this.buf.fwd.kick;
+    const out = c.createBuffer(ref.numberOfChannels, ref.length, ref.sampleRate);
+    let peak = 0;
+    for (let ch = 0; ch < ref.numberOfChannels; ch++) {
+      const y = out.getChannelData(ch);
+      for (const p of PARTS) {
+        const x = this.buf.fwd[p].getChannelData(Math.min(ch, this.buf.fwd[p].numberOfChannels - 1));
+        for (let i = 0; i < y.length; i++) y[i] += x[i];
+      }
+      for (let i = 0; i < y.length; i++) { const a = Math.abs(y[i]); if (a > peak) peak = a; }
+    }
+    if (peak > 0.95) {
+      const norm = 0.95 / peak;
+      for (let ch = 0; ch < ref.numberOfChannels; ch++) {
+        const y = out.getChannelData(ch);
+        for (let i = 0; i < y.length; i++) y[i] *= norm;
+      }
+    }
+    return out;
+  }
+
+  rebuildAllPads() {
+    this.padRt = [];
+    for (let i = 0; i < 64; i++) this.padRt.push(this.buildPad(i));
+  }
+
+  buildPad(i) {
+    const st = this.session.slices.pads[i];
+    const custom = this.customSlice.get(i);
+    let rt;
+    if (custom) {
+      rt = { buf: custom.buf, off: custom.off, dur: custom.dur, name: custom.name || '' };
+    } else {
+      const orig = st.o >= 0 ? st.o : i;
+      rt = { buf: this.mixBuf, off: orig * this.stepBuf, dur: this.stepBuf, name: '' };
+    }
+    rt.rate = Math.pow(2, (st.p || 0) / 12);
+    rt.rev = !!st.r;
+    rt.revBuf = rt.rev ? this.reversedSlice(rt.buf, rt.off, rt.dur) : null;
+    return rt;
+  }
+
+  reversedSlice(buf, off, dur) {
+    const c = this.ctx;
+    const sr = buf.sampleRate;
+    const start = Math.max(0, Math.round(off * sr));
+    const len = Math.max(1, Math.min(buf.length - start, Math.round(dur * sr)));
+    const out = c.createBuffer(buf.numberOfChannels, len, sr);
+    for (let ch = 0; ch < buf.numberOfChannels; ch++) {
+      const x = buf.getChannelData(ch);
+      const y = out.getChannelData(ch);
+      for (let i = 0; i < len; i++) y[i] = x[start + len - 1 - i];
+    }
+    return out;
+  }
+
+  rebuildPad(i) {
+    this.padRt[i] = this.buildPad(i);
+  }
+
+  triggerPad(i, vel = 1) {
+    const rt = this.padRt[i];
+    if (!rt || !rt.buf || !this.sliceBus) return;
+    const c = this.ctx;
+    const src = c.createBufferSource();
+    src.buffer = rt.rev ? rt.revBuf : rt.buf;
+    src.playbackRate.value = rt.rate;
+    const g = c.createGain();
+    const t = c.currentTime + 0.001;
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(0.9 * vel, t + 0.001);
+    src.connect(g);
+    g.connect(this.sliceBus);
+    src.start(t, rt.rev ? 0 : rt.off, rt.dur / rt.rate + 0.05);
+    src.onended = () => { try { g.disconnect(); } catch { /* already gone */ } };
+  }
+
+  setPadPitch(i, semis) {
+    this.session.slices.pads[i].p = clamp(semis, -12, 12);
+    this.rebuildPad(i);
+  }
+
+  setPadRev(i, rev) {
+    this.session.slices.pads[i].r = !!rev;
+    this.rebuildPad(i);
+  }
+
+  loadSample(i, buf, name = '') {
+    this.customSlice.set(i, { buf, off: 0, dur: buf.duration, name });
+    this.session.slices.pads[i].c = true;
+    this.rebuildPad(i);
+  }
+
+  chopIntoBank(buf, bank, name = '') {
+    const dur = buf.duration / 16;
+    for (let k = 0; k < 16; k++) {
+      const i = bank * 16 + k;
+      this.customSlice.set(i, { buf, off: k * dur, dur, name });
+      this.session.slices.pads[i].c = true;
+      this.rebuildPad(i);
+    }
+  }
+
+  resetPad(i) {
+    this.customSlice.delete(i);
+    this.session.slices.pads[i] = { o: i, p: 0, r: false, c: false };
+    this.rebuildPad(i);
+  }
+
+  swapPads(a, b) {
+    if (a === b) return;
+    const sp = this.session.slices.pads;
+    const tmp = sp[a];
+    sp[a] = sp[b];
+    sp[b] = tmp;
+    const ca = this.customSlice.get(a);
+    const cb = this.customSlice.get(b);
+    if (cb) this.customSlice.set(a, cb); else this.customSlice.delete(a);
+    if (ca) this.customSlice.set(b, ca); else this.customSlice.delete(b);
+    this.rebuildPad(a);
+    this.rebuildPad(b);
+  }
+
+  peaksOf(buf, off, dur, n = 48) {
+    const sr = buf.sampleRate;
+    const start = Math.max(0, Math.round(off * sr));
+    const len = Math.max(1, Math.min(buf.length - start, Math.round(dur * sr)));
+    const mins = new Float32Array(n);
+    const maxs = new Float32Array(n);
+    const chans = [];
+    for (let ch = 0; ch < buf.numberOfChannels; ch++) chans.push(buf.getChannelData(ch));
+    for (let k = 0; k < n; k++) {
+      const a = start + Math.floor((k * len) / n);
+      const b = Math.max(a + 1, start + Math.floor(((k + 1) * len) / n));
+      let lo = 0;
+      let hi = 0;
+      for (let i = a; i < b; i++) {
+        let v = 0;
+        for (const ch of chans) v += ch[i];
+        v /= chans.length;
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+      }
+      mins[k] = lo;
+      maxs[k] = hi;
+    }
+    return { mins, maxs, n };
+  }
+
   makeCrush() {
     if (!this.hasWorklet) return null;
     return new AudioWorkletNode(this.ctx, 'amen-bitcrush', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2] });
@@ -341,6 +497,8 @@ export class Engine {
       return g;
     };
     this.bus = G();
+    this.sliceBus = G(1);
+    chain(this.sliceBus, this.bus);
     this.mFilter = c.createBiquadFilter();
     this.mFilter.type = 'lowpass';
     this.mFilter.frequency.value = 20000;
@@ -442,6 +600,7 @@ export class Engine {
     this.updateAudibility();
     this.masterGain.gain.setTargetAtTime(this.session.master, this.ctx.currentTime, 0.015);
     this.applyMasterFx();
+    this.rebuildAllPads();
   }
 
   driveCurve(amount) {

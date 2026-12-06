@@ -63,6 +63,8 @@ const PY_DRIVER = [
   'ok &= check("all master fx render without NaN", data["allFx"]["nan"] == 0)',
   'ok &= check("phrase variation leaves bar 1 untouched", data["plainBarCorr"] > 0.999)',
   'ok &= check("phrase variation changes bar 4", abs(data["phraseBarCorr"]) < 0.98)',
+  'ok &= check("chop pads sound after chop/swap/reverse/pitch", data["padPeak"] > 0.03 and data["padNan"] == 0)',
+  'ok &= check("swap moved the custom sample state", data["padSwapped"] == True)',
   'sys.exit(0 if ok else 1)',
 ].join('\n');
 

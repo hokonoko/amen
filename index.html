@@ -93,6 +93,10 @@
   <section class="grid-panel">
     <div class="grid-head">
       <div class="grid-title"><span data-i18n="articulation">ARTICULATION</span><span class="grid-sub" data-i18n="gridSub">16 STEPS · 1 BAR · CLICK CYCLES · DRAG PAINTS</span></div>
+      <div class="mode-toggle" role="group" aria-label="Mode">
+        <button id="modeParts" class="fx-toggle on" data-i18n="modeParts">PARTS</button>
+        <button id="modeSlices" class="fx-toggle" data-i18n="modeSlices">SLICES</button>
+      </div>
       <div id="barDots" class="bar-dots" data-i18n-title="barTitle" title="Current bar">
         <span class="bar-dot"></span><span class="bar-dot"></span><span class="bar-dot"></span><span class="bar-dot"></span>
       </div>
@@ -100,7 +104,7 @@
         <span class="lg lg-on" data-i18n="legendOn">● ON</span><span class="lg lg-mute" data-i18n="legendMute">✕ MUTE</span><span class="lg lg-rev" data-i18n="legendRev">← REV</span><span class="lg lg-stut" data-i18n="legendStut">// STUT</span>
       </div>
     </div>
-    <div class="gen-row">
+    <div class="gen-row" id="genRow">
       <button id="btnRandom" class="action-btn gen-btn" data-i18n="randomize">RANDOMIZE</button>
       <button id="btnMutate" class="action-btn gen-btn" data-i18n="mutate">MUTATE</button>
       <button id="btnRush" class="action-btn gen-btn" data-i18n="rush">RUSH</button>
@@ -109,6 +113,26 @@
       <span class="gen-slider"><label for="genChaos" data-i18n="chaos">CHAOS</label><input id="genChaos" type="range" min="0" max="1" step="0.01" value="0.35"></span>
       <button id="tglThrows" class="fx-toggle gen-toggle" data-i18n="throws">AUTO-THROWS</button>
       <button id="tglPhrase" class="fx-toggle gen-toggle" data-i18n="phraseVar">PHRASE 3+1</button>
+    </div>
+    <div id="slicePanel" class="slice-panel" hidden>
+      <div class="slice-head">
+        <div class="bank-row" id="bankRow">
+          <button class="fx-toggle bank-btn on" data-bank="0">A</button>
+          <button class="fx-toggle bank-btn" data-bank="1">B</button>
+          <button class="fx-toggle bank-btn" data-bank="2">C</button>
+          <button class="fx-toggle bank-btn" data-bank="3">D</button>
+        </div>
+        <span id="padReadout" class="pad-readout">PAD 01</span>
+        <span class="gen-slider"><label for="padPitch" data-i18n="pitch">PITCH</label><input id="padPitch" type="range" min="-12" max="12" step="0.5" value="0"><span id="pitchVal" class="fx-val">+0.0 st</span></span>
+        <button id="btnPadRev" class="fx-toggle" data-i18n="wordRev">REV</button>
+        <button id="btnPadLoad" class="action-btn gen-btn" data-i18n="loadSample">LOAD SAMPLE</button>
+        <button id="btnPadChop" class="action-btn gen-btn" data-i18n="chopFile">CHOP FILE TO BANK</button>
+        <button id="btnPadSwap" class="action-btn gen-btn" data-i18n="swap">SWAP</button>
+        <button id="btnPadReset" class="action-btn gen-btn" data-i18n="resetPad">RESET PAD</button>
+        <input id="padFile" type="file" accept="audio/*" hidden>
+      </div>
+      <div id="padGrid" class="pad-grid"></div>
+      <div class="slice-note" data-i18n="sliceNote">Custom samples live in this tab only. Amen slices, pitch, reverse and swaps are saved and shared.</div>
     </div>
     <div id="stepGrid" class="step-grid"></div>
   </section>

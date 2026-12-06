@@ -137,6 +137,28 @@ try {
   out.revSnarePeak = revSnare.peak;
   out.rollCorr = corr(roll, plain.snare);
   out.rollPeak = roll.peak;
+  {
+    const ctx2 = new OfflineAudioContext(2, SR, SR);
+    const sess2 = defaultSession();
+    const eng2 = new Engine(sess2, { ctx: ctx2 });
+    await eng2.init(() => {});
+    const sine = ctx2.createBuffer(1, Math.round(SR * 0.5), SR);
+    const d = sine.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.sin(2 * Math.PI * 440 * (i / SR)) * 0.5;
+    eng2.chopIntoBank(sine, 0, 'sine.wav');
+    eng2.triggerPad(3);
+    eng2.swapPads(3, 20);
+    eng2.triggerPad(20);
+    eng2.setPadRev(3, true);
+    eng2.triggerPad(3);
+    eng2.setPadPitch(3, 12);
+    eng2.triggerPad(3);
+    const padBuf = await ctx2.startRendering();
+    const ps = stats(padBuf);
+    out.padPeak = ps.peak;
+    out.padNan = ps.nan;
+    out.padSwapped = sess2.slices.pads[20].c === true;
+  }
   out.tapeHeadRms = rmsOf(head);
   out.tapeTailRms = rmsOf(tail);
   document.getElementById('result').textContent = 'RESULT ' + JSON.stringify(out);
