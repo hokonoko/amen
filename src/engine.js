@@ -371,18 +371,26 @@ export class Engine {
     const n = this.regions.length;
     const ord = this.session.slices.order;
     if (!Array.isArray(ord) || !ord.length) return identityOrderSafe(n);
-    const seen = new Set();
     const out = [];
     for (const v of ord) {
       const i = v | 0;
-      if (i >= 0 && i < n && !seen.has(i)) { seen.add(i); out.push(i); }
+      if (i >= 0 && i < n) out.push(i);
     }
-    for (let i = 0; i < n; i++) if (!seen.has(i)) out.push(i);
+    if (!out.length) return identityOrderSafe(n);
+    if (this.session.slices.orderN !== n) {
+      const seen = new Set(out);
+      for (let i = 0; i < n; i++) if (!seen.has(i)) out.push(i);
+    }
     return out;
   }
 
+  persistOrder(o) {
+    this.session.slices.order = o;
+    this.session.slices.orderN = this.regions.length;
+  }
+
   setOrder(ord) {
-    this.session.slices.order = ord.slice(0, 64).map((v) => clamp(v | 0, 0, 63));
+    this.persistOrder(ord.slice(0, 256).map((v) => clamp(v | 0, 0, 63)));
   }
 
   moveOrder(fromPos, toPos) {
@@ -390,7 +398,32 @@ export class Engine {
     if (fromPos < 0 || fromPos >= o.length) return;
     const [x] = o.splice(fromPos, 1);
     o.splice(clamp(toPos, 0, o.length), 0, x);
-    this.session.slices.order = o;
+    this.persistOrder(o);
+  }
+
+  moveOrderGroup(fromPositions, toPos) {
+    const o = this.currentOrder();
+    const from = [...new Set(fromPositions)].filter((p) => p >= 0 && p < o.length).sort((a, b) => a - b);
+    if (!from.length) return;
+    const items = from.map((p) => o[p]);
+    const rest = o.filter((_, i) => !from.includes(i));
+    const removedBefore = from.filter((p) => p < toPos).length;
+    const at = clamp(toPos - removedBefore, 0, rest.length);
+    rest.splice(at, 0, ...items);
+    this.persistOrder(rest);
+  }
+
+  insertOrder(pos, rIdx) {
+    const o = this.currentOrder();
+    o.splice(clamp(pos, 0, o.length), 0, clamp(rIdx, 0, Math.max(0, this.regions.length - 1)));
+    this.persistOrder(o);
+  }
+
+  removeOrderPos(pos) {
+    const o = this.currentOrder();
+    if (pos < 0 || pos >= o.length || o.length <= 1) return;
+    o.splice(pos, 1);
+    this.persistOrder(o);
   }
 
   toggleMute(rIdx) {
@@ -600,11 +633,11 @@ export class Engine {
     this.editorName = '';
     this.editorBpm = SRC_BPM;
     const saved = this.session.slices.regions;
-    if (Array.isArray(saved) && saved.length) {
-      this.regions = saved.filter((r) => r.e > r.s).map((r) => ({ s: clamp(r.s, 0, this.mixBuf.duration), e: clamp(r.e, 0, this.mixBuf.duration) }));
-      if (!this.regions.length) this.regions = this.autoRegions(this.mixBuf);
+    if (Array.isArray(saved) && saved.length === 64) {
+      const snapped = this.snapRegionList(saved.filter((r) => r.e > r.s).map((r) => ({ s: clamp(r.s, 0, this.mixBuf.duration), e: clamp(r.e, 0, this.mixBuf.duration) })));
+      this.regions = snapped.length >= 2 ? snapped : this.equalRegions(this.mixBuf);
     } else {
-      this.regions = this.autoRegions(this.mixBuf);
+      this.regions = this.equalRegions(this.mixBuf);
     }
     this.revCache.clear();
   }
@@ -618,8 +651,29 @@ export class Engine {
     this.revCache.clear();
   }
 
+  snapRegionList(regs) {
+    const step = 60 / this.srcBpmOf() / 4;
+    const dur = this.sliceBuf.duration;
+    const bounds = new Set([0, dur]);
+    for (const r of regs) {
+      bounds.add(clamp(Math.round(r.s / step) * step, 0, dur));
+      bounds.add(clamp(Math.round(r.e / step) * step, 0, dur));
+    }
+    const sorted = [...bounds].sort((a, b) => a - b);
+    const out = [];
+    for (let i = 0; i < sorted.length - 1; i++) {
+      if (sorted[i + 1] - sorted[i] > 0.004) out.push({ s: sorted[i], e: sorted[i + 1] });
+    }
+    return out;
+  }
+
   autoSlice(thrDb) {
-    this.regions = this.autoRegions(this.sliceBuf, thrDb);
+    let regs = this.autoRegions(this.sliceBuf, thrDb);
+    if (this.session.slices.snap) {
+      const snapped = this.snapRegionList(regs);
+      if (snapped.length >= 2) regs = snapped;
+    }
+    this.regions = regs;
     if (this.sliceBuf === this.mixBuf) this.session.slices.regions = this.regions.map((r) => ({ ...r }));
     this.revCache.clear();
   }
@@ -633,6 +687,10 @@ export class Engine {
   setRegionBoundary(idx, which, sec) {
     const reg = this.regions[idx];
     if (!reg) return;
+    if (this.session.slices.snap) {
+      const step = 60 / this.srcBpmOf() / 4;
+      sec = Math.round(sec / step) * step;
+    }
     const prevEnd = idx > 0 ? this.regions[idx - 1].e : 0;
     const nextStart = idx < this.regions.length - 1 ? this.regions[idx + 1].s : this.sliceBuf.duration;
     if (which === 's') {

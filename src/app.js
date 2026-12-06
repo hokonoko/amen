@@ -297,12 +297,14 @@ function macroSet(type, down) {
   const pad = document.querySelector('.macro-pad[data-macro="' + type + '"]');
   if (down) {
     if (pad) pad.classList.add('held');
-    engine.macroDown(type);
+    if (session.mode === 'slices' && (type === 'roll' || type === 'stutter')) startSliceRetrig(type);
+    else engine.macroDown(type);
     const meta = MACRO_META.find((m) => m.id === type);
     setStatus((meta ? meta.name : type) + (type === 'tapeStop' ? '' : ' — ' + (type === 'bitcrush' && session.focus === 'all' ? t('master') : focusLabel())));
   } else {
     if (pad) pad.classList.remove('held');
-    engine.macroUp(type);
+    if (session.mode === 'slices' && (type === 'roll' || type === 'stutter')) stopSliceRetrig();
+    else engine.macroUp(type);
   }
 }
 
@@ -500,6 +502,11 @@ function buildMidiLearn() {
 function buildFxPanel() {
   const panel = $('fxPanel');
   panel.innerHTML = '';
+  if (session.mode === 'slices') {
+    $('fxPartName').textContent = t('masterBus');
+    buildMasterFx(panel);
+    return;
+  }
   const focus = focusPart();
   if (!focus) {
     $('fxPartName').textContent = t('allParts');
@@ -736,14 +743,54 @@ function startThrows() {
 
 const PAD_KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', 'q', 'w', 'e', 'u', 'i', 'o'];
 let selRegion = 0;
+let selSet = new Set();
 let editorDirty = true;
 let flashRegion = -1;
 let flashT0 = 0;
 const FLASH_MS = 240;
 let waveDrag = null;
+const histUndo = [];
+const histRedo = [];
 
 function padNo(i) {
   return String(i + 1).padStart(2, '0');
+}
+
+function snapSlices() {
+  return JSON.stringify({ o: session.slices.order, on: session.slices.orderN, m: session.slices.mutes, f: session.slices.fx, r: session.slices.regions });
+}
+
+function pushHist() {
+  histUndo.push(snapSlices());
+  if (histUndo.length > 60) histUndo.shift();
+  histRedo.length = 0;
+}
+
+function applySnap(s) {
+  const o = JSON.parse(s);
+  session.slices.order = o.o;
+  session.slices.orderN = o.on;
+  session.slices.mutes = o.m;
+  session.slices.fx = o.f;
+  session.slices.regions = o.r;
+  if (engine.sliceBuf === engine.mixBuf) engine.initEditorSource();
+  engine.revCache.clear();
+  selRegion = clamp(selRegion, 0, Math.max(0, engine.regions.length - 1));
+  syncRegionControls();
+  editorDirty = true;
+  markDirty();
+}
+
+function undoSlices() {
+  if (!histUndo.length) return;
+  histRedo.push(snapSlices());
+  applySnap(histUndo.pop());
+}
+
+function redoSlices() {
+  if (!histRedo.length) return;
+  histUndo.push(snapSlices());
+  applySnap(histRedo.pop());
 }
 
 function seqLayout(W) {
@@ -769,7 +816,7 @@ function updateSliceReadout() {
   const reg = regions[selRegion];
   const order = engine.currentOrder();
   const pos = order.indexOf(selRegion);
-  $('sliceInfo').innerHTML = '<b>' + t('sliceWord') + ' ' + (selRegion + 1) + '/' + regions.length + '</b>';
+  $('sliceInfo').innerHTML = '<b>' + t('sliceWord') + ' ' + (selRegion + 1) + '/' + regions.length + '</b>' + (selSet.size > 1 ? ' ×' + selSet.size : '');
   if (reg && buf) {
     const sr = buf.sampleRate;
     $('sliceStart').textContent = 'START ' + Math.round(reg.s * sr);
@@ -799,13 +846,14 @@ function drawEditor() {
   const mid = (waveTop + waveBot) / 2;
   const amp = (waveBot - waveTop) / 2;
   for (const b of blocks) {
-    const sel = b.rIdx === selRegion;
+    const anchor = b.rIdx === selRegion;
+    const inSel = selSet.has(b.rIdx);
     const muted = !!session.slices.mutes[b.rIdx];
-    g.fillStyle = sel ? 'rgba(255,90,31,0.20)' : (b.pos % 2 ? '#14181d' : '#101317');
+    g.fillStyle = anchor ? 'rgba(255,90,31,0.20)' : inSel ? 'rgba(55,224,200,0.10)' : (b.pos % 2 ? '#14181d' : '#101317');
     g.fillRect(b.x, 0, Math.max(1, b.w), H);
     const cols = Math.max(1, Math.floor(b.w / (2 * dpr)));
     const { mins, maxs, n } = engine.peaksOf(buf, b.reg.s, b.reg.e - b.reg.s, cols);
-    g.fillStyle = muted ? '#39414a' : sel ? '#ffc9a8' : '#9aa5ae';
+    g.fillStyle = muted ? '#39414a' : anchor ? '#ffc9a8' : inSel ? '#bfe8df' : '#9aa5ae';
     const wpx = b.w / n;
     for (let k = 0; k < n; k++) {
       const y1 = mid - maxs[k] * amp * 0.95;
@@ -824,13 +872,13 @@ function drawEditor() {
     }
     g.font = Math.max(9, Math.round(H * 0.085)) + 'px "IBM Plex Mono", monospace';
     if (b.w > 20 * dpr) {
-      g.fillStyle = sel ? '#ff5a1f' : '#7d868f';
+      g.fillStyle = anchor ? '#ff5a1f' : inSel ? '#37e0c8' : '#7d868f';
       g.fillText(String(b.rIdx + 1), b.x + 3 * dpr, numH * 0.72);
       g.fillStyle = muted ? '#ff5a1f' : 'rgba(141,151,161,0.55)';
       g.fillText('×', b.x + b.w - 13 * dpr, numH * 0.72);
     }
-    g.strokeStyle = sel ? '#ff5a1f' : 'rgba(233,230,221,0.20)';
-    g.lineWidth = sel ? 2 : 1;
+    g.strokeStyle = anchor ? '#ff5a1f' : inSel ? '#37e0c8' : 'rgba(233,230,221,0.20)';
+    g.lineWidth = anchor || inSel ? 2 : 1;
     g.strokeRect(b.x + 0.5, 0.5, Math.max(1, b.w - 1), H - 1);
   }
   if (waveDrag && waveDrag.mode === 'move' && waveDrag.dragging) {
@@ -861,6 +909,7 @@ function drawEditor() {
         g.fillRect(x - 1, 0, 2, H);
       }
     }
+    editorDirty = true;
   }
   updateSliceReadout();
 }
@@ -874,6 +923,15 @@ function syncRegionControls() {
   $('sliceName').textContent = t('sliceWord') + ' ' + padNo(selRegion) + ' · ' + nm;
 }
 
+function scrollToRegion(rIdx) {
+  const sc = $('sliceScroll');
+  const canvas = $('sliceWave');
+  if (!sc || !canvas || sc.clientWidth >= canvas.clientWidth) return;
+  const { blocks } = seqLayout(canvas.clientWidth);
+  const b = blocks.find((v) => v.rIdx === rIdx);
+  if (b) sc.scrollLeft = Math.max(0, b.x - 24);
+}
+
 function selectRegion(rIdx, vel = 1) {
   selRegion = clamp(rIdx, 0, Math.max(0, engine.regions.length - 1));
   syncRegionControls();
@@ -882,6 +940,7 @@ function selectRegion(rIdx, vel = 1) {
     flashRegion = selRegion;
     flashT0 = performance.now();
   }
+  scrollToRegion(selRegion);
   editorDirty = true;
 }
 
@@ -897,37 +956,27 @@ function stepRegion(dir) {
   selectByPos((pos < 0 ? 0 : pos) + dir);
 }
 
+function selectionTargets(rIdx) {
+  return selSet.has(rIdx) && selSet.size > 0 ? [...selSet] : [rIdx];
+}
+
 function toggleMuteAt(rIdx) {
-  engine.toggleMute(rIdx);
+  pushHist();
+  const target = !session.slices.mutes[rIdx];
+  for (const i of selectionTargets(rIdx)) session.slices.mutes[i] = target;
   editorDirty = true;
   markDirty();
-  if (!session.slices.mutes[rIdx]) {
+  if (!target) {
     engine.triggerRegion(rIdx);
     flashRegion = rIdx;
     flashT0 = performance.now();
   }
 }
 
-async function loadFileIntoEditor(file) {
-  try {
-    const ab = await file.arrayBuffer();
-    const buf = await engine.ctx.decodeAudioData(ab);
-    const wasPlaying = engine.seqPlaying;
-    if (wasPlaying) engine.stopSeq();
-    engine.setEditorSample(buf, file.name, session.bpm);
-    selRegion = 0;
-    editorDirty = true;
-    syncRegionControls();
-    toast(t('loadedEditor', { name: file.name }));
-    markDirty();
-  } catch {
-    toast(t('decodeFailed'));
-  }
-}
-
 function setMode(m) {
   session.mode = m === 'slices' ? 'slices' : 'parts';
   if (session.mode === 'parts' && engine.seqPlaying) engine.stopSeq();
+  if (session.mode === 'slices' && isPlaying) engine.stop();
   $('modeParts').classList.toggle('on', session.mode === 'parts');
   $('modeSlices').classList.toggle('on', session.mode === 'slices');
   $('stepGrid').hidden = session.mode !== 'parts';
@@ -935,14 +984,49 @@ function setMode(m) {
   $('slicePanel').hidden = session.mode !== 'slices';
   if (session.mode === 'slices') {
     selRegion = clamp(selRegion, 0, Math.max(0, engine.regions.length - 1));
+    if (!selSet.size) selSet = new Set([selRegion]);
     syncRegionControls();
     editorDirty = true;
   }
+  buildFxPanel();
+  updatePlayBtn();
   markDirty();
+}
+
+function updatePlayBtn() {
+  const on = session.mode === 'slices' ? engine.seqPlaying : isPlaying;
+  $('btnPlay').classList.toggle('playing', on);
+  $('btnPlay').setAttribute('aria-label', on ? t('stopTitle') : t('playStopTitle'));
+}
+
+// Roll/stutter macros retrigger the selected slice(s) in slice mode.
+let sliceRetrig = null;
+function startSliceRetrig(type) {
+  stopSliceRetrig();
+  const t0 = performance.now();
+  const stages = type === 'roll' ? session.macro.roll : [STUTTER_RATES[session.parts.snare.stutter | 0]];
+  const tick = () => {
+    engine.triggerRegion(selRegion);
+    flashRegion = selRegion;
+    flashT0 = performance.now();
+    editorDirty = true;
+    const stageDur = Math.max(30, session.macro.rollBeats * 4 * engine.stepDurReal * 1000);
+    const si = Math.min(stages.length - 1, Math.floor((performance.now() - t0) / stageDur));
+    const ms = Math.max(12, (engine.stepDurReal * 1000) / stages[si]);
+    sliceRetrig = setTimeout(tick, ms);
+  };
+  tick();
+}
+function stopSliceRetrig() {
+  if (sliceRetrig !== null) {
+    clearTimeout(sliceRetrig);
+    sliceRetrig = null;
+  }
 }
 
 function wireWave() {
   const canvas = $('sliceWave');
+  const numZone = (c) => c.clientHeight * 0.16 + 6;
   const hitAt = (e) => {
     const rect = canvas.getBoundingClientRect();
     const x = e.clientX - rect.left;
@@ -958,19 +1042,34 @@ function wireWave() {
     try { canvas.setPointerCapture(e.pointerId); } catch { /* best effort */ }
     const hit = hitAt(e);
     if (!hit) return;
-    selectRegion(hit.rIdx, 0);
-    const muteZone = hit.w >= 20 && hit.xIn > hit.w - 20 && hit.y < rect26(canvas);
+    if (e.shiftKey) {
+      if (selSet.has(hit.rIdx)) selSet.delete(hit.rIdx);
+      else selSet.add(hit.rIdx);
+      selRegion = hit.rIdx;
+      syncRegionControls();
+      engine.triggerRegion(selRegion);
+      flashRegion = selRegion;
+      flashT0 = performance.now();
+      editorDirty = true;
+      return;
+    }
+    if (!selSet.has(hit.rIdx)) selSet = new Set([hit.rIdx]);
+    selRegion = hit.rIdx;
+    syncRegionControls();
+    const muteZone = hit.w >= 20 && hit.xIn > hit.w - 20 && hit.y < numZone(canvas);
     if (muteZone) {
       toggleMuteAt(hit.rIdx);
       return;
     }
     const edge = Math.min(7, hit.w * 0.3);
     if (hit.w >= 28 && hit.xIn <= edge) {
-      waveDrag = { mode: 'trim', rIdx: hit.rIdx, which: 's', startX: e.clientX, origS: hit.reg.s, origE: hit.reg.e, rectW: hit.rect.width, total: hit.total };
+      waveDrag = { mode: 'trim', rIdx: hit.rIdx, which: 's', startX: e.clientX, origS: hit.reg.s, origE: hit.reg.e, rectW: hit.rect.width, total: hit.total, pushed: false };
     } else if (hit.w >= 28 && hit.xIn >= hit.w - edge) {
-      waveDrag = { mode: 'trim', rIdx: hit.rIdx, which: 'e', startX: e.clientX, origS: hit.reg.s, origE: hit.reg.e, rectW: hit.rect.width, total: hit.total };
+      waveDrag = { mode: 'trim', rIdx: hit.rIdx, which: 'e', startX: e.clientX, origS: hit.reg.s, origE: hit.reg.e, rectW: hit.rect.width, total: hit.total, pushed: false };
     } else {
-      waveDrag = { mode: 'move', rIdx: hit.rIdx, fromPos: hit.pos, startX: e.clientX, dragging: false, insertPos: hit.pos };
+      const order = engine.currentOrder();
+      const positions = order.map((r, i) => (selSet.has(r) ? i : -1)).filter((i) => i >= 0);
+      waveDrag = { mode: 'move', fromPos: hit.pos, positions, startX: e.clientX, dragging: false, insertPos: hit.pos, pushed: false };
       engine.triggerRegion(hit.rIdx);
       flashRegion = hit.rIdx;
       flashT0 = performance.now();
@@ -982,9 +1081,13 @@ function wireWave() {
     const rect = canvas.getBoundingClientRect();
     if (waveDrag.mode === 'trim') {
       const dSec = ((e.clientX - waveDrag.startX) / waveDrag.rectW) * waveDrag.total;
+      if (!waveDrag.pushed) { pushHist(); waveDrag.pushed = true; }
       engine.setRegionBoundary(waveDrag.rIdx, waveDrag.which, (waveDrag.which === 's' ? waveDrag.origS : waveDrag.origE) + dSec);
     } else {
-      if (Math.abs(e.clientX - waveDrag.startX) > 6) waveDrag.dragging = true;
+      if (Math.abs(e.clientX - waveDrag.startX) > 6) {
+        waveDrag.dragging = true;
+        if (!waveDrag.pushed) { pushHist(); waveDrag.pushed = true; }
+      }
       if (waveDrag.dragging) {
         const { blocks } = seqLayout(rect.width);
         let ip = blocks.length;
@@ -999,11 +1102,9 @@ function wireWave() {
   const endDrag = () => {
     if (!waveDrag) return;
     if (waveDrag.mode === 'move' && waveDrag.dragging) {
-      let to = waveDrag.insertPos;
-      if (to > waveDrag.fromPos) to -= 1;
-      engine.moveOrder(waveDrag.fromPos, to);
+      engine.moveOrderGroup(waveDrag.positions, waveDrag.insertPos);
       markDirty();
-    } else if (waveDrag.mode === 'trim') {
+    } else if (waveDrag.mode === 'trim' && waveDrag.pushed) {
       markDirty();
     }
     waveDrag = null;
@@ -1014,24 +1115,22 @@ function wireWave() {
   canvas.addEventListener('contextmenu', (e) => {
     e.preventDefault();
     const hit = hitAt(e);
-    if (hit) toggleMuteAt(hit.rIdx);
+    if (hit) {
+      if (!selSet.has(hit.rIdx)) selSet = new Set([hit.rIdx]);
+      selRegion = hit.rIdx;
+      syncRegionControls();
+      toggleMuteAt(hit.rIdx);
+    }
   });
-}
-
-function rect26(canvas) {
-  return canvas.clientHeight * 0.16 + 6;
 }
 
 function wireSlices() {
   $('modeParts').addEventListener('click', () => setMode('parts'));
   $('modeSlices').addEventListener('click', () => setMode('slices'));
-  $('btnSeqPlay').addEventListener('click', () => {
-    if (engine.seqPlaying) engine.stopSeq();
-    else engine.startSeq();
-  });
   $('btnPrevSlice').addEventListener('click', () => stepRegion(-1));
   $('btnNextSlice').addEventListener('click', () => stepRegion(1));
   $('btnAutoSlice').addEventListener('click', () => {
+    pushHist();
     engine.autoSlice(parseFloat($('sliceThr').value));
     selRegion = clamp(selRegion, 0, Math.max(0, engine.regions.length - 1));
     syncRegionControls();
@@ -1042,24 +1141,40 @@ function wireSlices() {
     $('thrVal').textContent = e.target.value + ' dB';
   });
   $('btnResetRegions').addEventListener('click', () => {
+    pushHist();
     engine.resetRegions();
     selRegion = clamp(selRegion, 0, Math.max(0, engine.regions.length - 1));
     syncRegionControls();
     editorDirty = true;
     markDirty();
   });
+  $('tglSnap').classList.toggle('on', !!session.slices.snap);
+  $('tglSnap').addEventListener('click', () => {
+    session.slices.snap = !session.slices.snap;
+    $('tglSnap').classList.toggle('on', session.slices.snap);
+    markDirty();
+  });
+  $('sliceZoom').addEventListener('input', (e) => {
+    const z = parseFloat(e.target.value);
+    $('sliceWave').style.width = (z * 100) + '%';
+    $('zoomVal').textContent = Math.round(z * 100) + '%';
+    editorDirty = true;
+  });
   $('orderPresetSel').addEventListener('change', (e) => {
+    pushHist();
     engine.setOrder(orderPreset(e.target.value, engine.regions.length));
     editorDirty = true;
     markDirty();
   });
   $('btnRandOrder').addEventListener('click', () => {
+    pushHist();
     engine.setOrder(randomOrder(Math.random, engine.regions.length, session.gen.chaos));
     editorDirty = true;
     markDirty();
     setStatus(t('orderRandomized'));
   });
   $('btnMutateOrder').addEventListener('click', () => {
+    pushHist();
     const o = engine.currentOrder();
     const swaps = 1 + Math.round(session.gen.chaos * 6);
     for (let i = 0; i < swaps && o.length > 1; i++) {
@@ -1073,55 +1188,76 @@ function wireSlices() {
     setStatus(t('orderMutated'));
   });
   $('btnRandMutes').addEventListener('click', () => {
+    pushHist();
     for (let i = 0; i < engine.regions.length; i++) session.slices.mutes[i] = Math.random() < session.gen.density * 0.35;
     editorDirty = true;
     markDirty();
     setStatus(t('mutesRandomized'));
   });
   $('btnUnmuteAll').addEventListener('click', () => {
+    pushHist();
     session.slices.mutes.fill(false);
     editorDirty = true;
     markDirty();
   });
+  $('btnDupSlice').addEventListener('click', () => {
+    pushHist();
+    const o = engine.currentOrder();
+    const positions = o.map((r, i) => (selSet.has(r) ? i : -1)).filter((i) => i >= 0).sort((a, b) => a - b);
+    if (!positions.length) return;
+    const items = positions.map((p) => o[p]);
+    const after = positions[positions.length - 1] + 1;
+    engine.setOrder([...o.slice(0, after), ...items, ...o.slice(after)]);
+    editorDirty = true;
+    markDirty();
+  });
+  $('btnDelSlice').addEventListener('click', () => {
+    pushHist();
+    const o = engine.currentOrder();
+    const positions = o.map((r, i) => (selSet.has(r) ? i : -1)).filter((i) => i >= 0).sort((a, b) => b - a);
+    const targets = positions.length ? positions : [o.indexOf(selRegion)];
+    for (const p of targets) if (p >= 0) engine.removeOrderPos(p);
+    editorDirty = true;
+    markDirty();
+  });
+  $('btnUndo').addEventListener('click', undoSlices);
+  $('btnRedo').addEventListener('click', redoSlices);
   $('padPitch').addEventListener('input', (e) => {
-    engine.setRegionPitch(selRegion, parseFloat(e.target.value));
+    for (const i of selectionTargets(selRegion)) engine.setRegionPitch(i, parseFloat(e.target.value));
     syncRegionControls();
     markDirty();
   });
+  $('padPitch').addEventListener('change', () => pushHist());
   $('btnPadRev').addEventListener('click', () => {
-    const fx = session.slices.fx[selRegion];
-    engine.setRegionRev(selRegion, !(fx && fx.v));
+    pushHist();
+    const cur = session.slices.fx[selRegion] && session.slices.fx[selRegion].v;
+    for (const i of selectionTargets(selRegion)) engine.setRegionRev(i, !cur);
     syncRegionControls();
     markDirty();
   });
   $('btnResetSlice').addEventListener('click', () => {
-    engine.resetRegion(selRegion);
+    pushHist();
+    for (const i of selectionTargets(selRegion)) engine.resetRegion(i);
     syncRegionControls();
     editorDirty = true;
     markDirty();
     setStatus(t('sliceReset', { n: selRegion + 1 }));
-  });
-  $('btnPadChop').addEventListener('click', () => $('padFile').click());
-  $('padFile').addEventListener('change', (e) => {
-    const file = e.target.files[0];
-    e.target.value = '';
-    if (file) loadFileIntoEditor(file);
-  });
-  $('sliceWave').addEventListener('dragover', (e) => e.preventDefault());
-  $('sliceWave').addEventListener('drop', (e) => {
-    e.preventDefault();
-    const file = e.dataTransfer && e.dataTransfer.files[0];
-    if (file) loadFileIntoEditor(file);
   });
 }
 
 function wireTransport() {
   $('btnPlay').addEventListener('click', async () => {
     await engine.ctx.resume();
-    if (isPlaying) engine.stop();
+    if (session.mode === 'slices') {
+      if (engine.seqPlaying) engine.stopSeq();
+      else engine.startSeq();
+    } else if (isPlaying) engine.stop();
     else engine.play();
   });
-  $('btnStop').addEventListener('click', () => engine.stop());
+  $('btnStop').addEventListener('click', () => {
+    if (session.mode === 'slices') engine.stopSeq();
+    else engine.stop();
+  });
 
   const setBpm = (v) => {
     engine.setBpm(v);
@@ -1430,7 +1566,11 @@ function wireKeyboard() {
     const k = e.key.toLowerCase();
     if (e.key === ' ') {
       e.preventDefault();
-      if (engine.ready) (isPlaying ? engine.stop() : engine.play());
+      if (engine.ready) {
+        if (session.mode === 'slices') { if (engine.seqPlaying) engine.stopSeq(); else engine.startSeq(); }
+        else if (isPlaying) engine.stop();
+        else engine.play();
+      }
       return;
     }
     if (session.mode === 'slices') {
@@ -1441,6 +1581,10 @@ function wireKeyboard() {
         return;
       }
       if (k === 'm') { toggleMuteAt(selRegion); return; }
+      if ((e.ctrlKey || e.metaKey) && k === 'd') { e.preventDefault(); $('btnDupSlice').click(); return; }
+      if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); if (e.shiftKey) redoSlices(); else undoSlices(); return; }
+      if ((e.ctrlKey || e.metaKey) && k === 'y') { e.preventDefault(); redoSlices(); return; }
+      if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); $('btnDelSlice').click(); return; }
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
         e.preventDefault();
         stepRegion(e.key === 'ArrowRight' ? 1 : -1);
@@ -1694,8 +1838,7 @@ function refreshAll() {
 function wireEngineEvents() {
   engine.on('transport', ({ playing }) => {
     isPlaying = playing;
-    $('btnPlay').classList.toggle('playing', playing);
-    $('btnPlay').setAttribute('aria-label', playing ? 'Stop' : 'Play');
+    updatePlayBtn();
     setStatus(playing ? t('rolling', { bpm: session.bpm }) : t('stopped'));
     if (!playing) {
       lastPosStep = -1;
@@ -1739,8 +1882,7 @@ function wireEngineEvents() {
   });
   engine.on('focus', refreshMacroPads);
   engine.on('seq', ({ playing }) => {
-    $('btnSeqPlay').textContent = playing ? t('seqStop') : t('seqPlay');
-    $('btnSeqPlay').classList.toggle('on', playing);
+    updatePlayBtn();
     editorDirty = true;
   });
 }
@@ -1759,7 +1901,7 @@ function setLangUi(lang) {
   $('focusTag').textContent = focusLabel();
   $('focusReadout').textContent = t('focusIs', { label: focusLabel() });
   buildMidiLearn();
-  $('btnSeqPlay').textContent = engine.seqPlaying ? t('seqStop') : t('seqPlay');
+  updatePlayBtn();
   editorDirty = true;
   if (take) renderTakeInfo();
   $('posReadout').textContent = t('posReadout', { bar: 1, beat: 1, step: '01' });

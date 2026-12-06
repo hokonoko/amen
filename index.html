@@ -115,7 +115,9 @@
       <button id="tglPhrase" class="fx-toggle gen-toggle" data-i18n="phraseVar">PHRASE 3+1</button>
     </div>
     <div id="slicePanel" class="slice-panel" hidden>
-      <canvas id="sliceWave" class="slice-wave"></canvas>
+      <div class="slice-scroll" id="sliceScroll">
+        <canvas id="sliceWave" class="slice-wave"></canvas>
+      </div>
       <div class="slice-readout">
         <span id="sliceInfo">SLICE 1/64</span>
         <span id="sliceStart">START 0</span>
@@ -124,12 +126,13 @@
         <span id="sliceSeq"></span>
       </div>
       <div class="slice-btnrow">
-        <button id="btnSeqPlay" class="action-btn gen-btn" data-i18n="seqPlay">&#9654; PLAY</button>
         <button id="btnPrevSlice" class="action-btn gen-btn" data-i18n="prevSlice">&#9664; PREV</button>
         <button id="btnNextSlice" class="action-btn gen-btn" data-i18n="nextSlice">NEXT &#9654;</button>
         <button id="btnAutoSlice" class="action-btn gen-btn" data-i18n="autoSlice">AUTO SLICE</button>
         <span class="gen-slider"><label for="sliceThr" data-i18n="threshold">THRESHOLD</label><input id="sliceThr" type="range" min="-40" max="-8" step="1" value="-22"><span id="thrVal" class="fx-val">-22 dB</span></span>
         <button id="btnResetRegions" class="action-btn gen-btn" data-i18n="resetRegions">RESET REGIONS</button>
+        <button id="tglSnap" class="fx-toggle gen-toggle" data-i18n="snap">SNAP</button>
+        <span class="gen-slider"><label for="sliceZoom" data-i18n="zoom">ZOOM</label><input id="sliceZoom" type="range" min="1" max="4" step="0.25" value="1"><span id="zoomVal" class="fx-val">100%</span></span>
       </div>
       <div class="slice-btnrow">
         <span class="gen-slider"><label for="orderPresetSel" data-i18n="orderWord">ORDER</label>
@@ -144,16 +147,18 @@
         <button id="btnMutateOrder" class="action-btn gen-btn" data-i18n="mutateOrder">MUTATE ORDER</button>
         <button id="btnRandMutes" class="action-btn gen-btn" data-i18n="randMutes">RANDOM MUTES</button>
         <button id="btnUnmuteAll" class="action-btn gen-btn" data-i18n="unmuteAll">UNMUTE ALL</button>
+        <button id="btnDupSlice" class="action-btn gen-btn" data-i18n="dupSlice">DUPLICATE</button>
+        <button id="btnDelSlice" class="action-btn gen-btn" data-i18n="delSlice">DELETE</button>
+        <button id="btnUndo" class="action-btn gen-btn" data-i18n="undo">UNDO</button>
+        <button id="btnRedo" class="action-btn gen-btn" data-i18n="redo">REDO</button>
       </div>
       <div class="slice-head">
         <span id="sliceName" class="pad-readout">SLICE 01</span>
         <span class="gen-slider"><label for="padPitch" data-i18n="pitch">PITCH</label><input id="padPitch" type="range" min="-12" max="12" step="0.5" value="0"><span id="pitchVal" class="fx-val">+0.0 st</span></span>
         <button id="btnPadRev" class="fx-toggle" data-i18n="wordRev">REV</button>
-        <button id="btnPadChop" class="action-btn gen-btn" data-i18n="chopFile2">LOAD &amp; AUTO-CHOP</button>
         <button id="btnResetSlice" class="action-btn gen-btn" data-i18n="resetSlice">RESET SLICE</button>
-        <input id="padFile" type="file" accept="audio/*" hidden>
       </div>
-      <div class="slice-note" data-i18n="sliceNote">Drag slices on the waveform to rearrange the break. Click a slice to preview, drag its edges to trim, use the top-right x or right-click to mute. Order, mutes and trims are saved and shared; loaded files stay in this tab.</div>
+      <div class="slice-note" data-i18n="sliceNote">Drag slices to rearrange the break. Shift-click selects multiple slices — drag, M, pitch and reverse apply to the whole selection. Click previews, drag edges to trim (snaps to the 16th grid), x-zone or right-click mutes. Everything is saved and shared.</div>
     </div>
     <div id="stepGrid" class="step-grid"></div>
   </section>

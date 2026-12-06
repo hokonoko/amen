@@ -61,7 +61,7 @@ export function defaultSession() {
     masterFx: masterFxState(),
     focus: 'all',
     mode: 'parts',
-    slices: { bank: 0, regions: null, order: null, mutes: new Array(64).fill(false), fx: sliceFxState() },
+    slices: { bank: 0, regions: null, order: null, orderN: null, snap: true, mutes: new Array(64).fill(false), fx: sliceFxState() },
     parts: {
       kick: partState(0),
       snare: partState(0),
@@ -273,9 +273,11 @@ function sanitize(input) {
       if (regs.length) s.slices.regions = regs;
     }
     if (Array.isArray(srcS.order)) {
-      s.slices.order = srcS.order.slice(0, 64).map((v) => clamp(Math.round(num(v, -1, -1, 63)), -1, 63)).filter((v) => v >= 0);
+      s.slices.order = srcS.order.slice(0, 256).map((v) => clamp(Math.round(num(v, -1, -1, 63)), -1, 63)).filter((v) => v >= 0);
       if (!s.slices.order.length) s.slices.order = null;
     }
+    s.slices.orderN = srcS.orderN === null || srcS.orderN === undefined ? null : clamp(Math.round(num(srcS.orderN, 0, 0, 64)), 0, 64);
+    s.slices.snap = srcS.snap === undefined ? true : !!srcS.snap;
     if (Array.isArray(srcS.mutes)) for (let i = 0; i < 64; i++) s.slices.mutes[i] = !!srcS.mutes[i];
     if (Array.isArray(srcS.fx)) {
       for (let i = 0; i < 64; i++) {
