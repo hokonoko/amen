@@ -61,7 +61,7 @@ npm run test:offline # 描画テストのみ（要: Python + Playwright）
 
 ## 音源
 
-`assets/audio/amen_dayvmen_hihat/stems/`
+`assets/audio/amen138/stems/`
 
 | File | Role |
 |---|---|
@@ -71,12 +71,9 @@ npm run test:offline # 描画テストのみ（要: Python + Playwright）
 | `ghost.wav` | ゴースト・スネア |
 | `toms.wav` | おまけ（ほぼブリード） |
 
-- Source: **apoplexia.music — Dayvmen with Hihat** (Freesound #82508), **CC0**
-- Separation: **DrumSep v1** (`49469ca8`) by Iñaki Goyeneche, **MIT**
-- 44.1 kHz / stereo / 24-bit / 7.875 s（うちループ使用部は4小節 = 6.0秒）
-- 詳細とクレジット: `assets/audio/amen_dayvmen_hihat/SOURCE.md`
-
-**注意:** 現在の入力はFreesoundのHQプレビューMP3（~192 kbps）。リリース前に元WAVへ差し替え、`scripts/build_stems.py` を再実行すること。
+- Source: **Amen Break (Original, 138 BPM, E minor)** — ユーザー提供のWAV（6.967秒・44.1kHz/16bit/mono）。権利状態は未検証のため `assets/audio/amen138/SOURCE.md` を参照。
+- Separation: **DrumSep v1** (`49469ca8`) by Iñaki Goyeneche, **MIT**（`scripts/build_stems.py` で再生成可）
+- 44.1 kHz / stereo / 24-bit（ループ使用部は4小節 = 6.9565秒）
 
 ## 構成
 
