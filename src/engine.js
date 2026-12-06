@@ -8,20 +8,20 @@ import { PARTS, MACROS, STUTTER_RATES, BPM_MIN, BPM_MAX, clamp, mod } from './se
 export const LOOKAHEAD = 0.1; // s of pattern scheduling horizon
 export const TICK_MS = 25; // scheduler interval
 export const BIN = 64; // envelope bin, frames
-export const SRC_BPM = 160; // native tempo of the source break
+export const SRC_BPM = 138; // native tempo of the source break
 
 const MACRO_HORIZON = 0.04; // s — macros react faster than the pattern
 const HIDDEN_HORIZON = 1.5; // s — background tabs throttle timers to 1 Hz
 const STEPS_PER_BAR = 16;
 const SRC_BARS = 4;
-// The source file is 7.875 s: one beat of lead-in, four bars at 160 BPM, then
-// a cymbal tail. The loop is bars 1-4, with the tail folded back onto the head.
-const LOOP_START = 0.3937; // s — first sample of the downbeat
-const LOOP_SECONDS = 6.0; // 64 sixteenths at 160 BPM
+// The source file is 6.967 s: four bars at 138 BPM starting on the first
+// sample, plus a ~11 ms tail that folds back onto the head.
+const LOOP_START = 0.0; // s — first sample of the downbeat
+const LOOP_SECONDS = 6.9565; // 64 sixteenths at 138 BPM
 const TAIL_FADE = 0.05; // s — fade the folded tail so the file end never clicks
 const ENV_BINS = 8192; // 524 288 frames ≈ 11.9 s of envelope history
 const ENV_MASK = ENV_BINS - 1;
-const STEM_BASE = new URL('../assets/audio/amen_dayvmen_hihat/stems/', import.meta.url).href;
+const STEM_BASE = new URL('../assets/audio/amen138/stems/', import.meta.url).href;
 const WORKLET_BASE = new URL('./worklets/', import.meta.url).href;
 
 const chain = (...nodes) => {
@@ -143,6 +143,9 @@ export class Engine {
     this.sliceBus = null;
     this.padRt = [];
     this.customSlice = new Map();
+    this.sliceBuf = null;
+    this.editorName = '';
+    this.regions = [];
     this.t0 = 0;
     this.pos0 = 0;
     this.rate = 1;
@@ -368,13 +371,139 @@ export class Engine {
     if (custom) {
       rt = { buf: custom.buf, off: custom.off, dur: custom.dur, name: custom.name || '' };
     } else {
-      const orig = st.o >= 0 ? st.o : i;
-      rt = { buf: this.mixBuf, off: orig * this.stepBuf, dur: this.stepBuf, name: '' };
+      const reg = st.g >= 0 ? this.regions[st.g] : null;
+      if (reg) {
+        rt = { buf: this.sliceBuf, off: reg.s, dur: Math.max(0.001, reg.e - reg.s), name: this.sliceBuf === this.mixBuf ? '' : this.editorName || '' };
+      } else {
+        rt = { buf: this.sliceBuf, off: 0, dur: 0, name: '' };
+      }
     }
     rt.rate = Math.pow(2, (st.p || 0) / 12);
-    rt.rev = !!st.r;
-    rt.revBuf = rt.rev ? this.reversedSlice(rt.buf, rt.off, rt.dur) : null;
+    rt.rev = !!st.v;
+    rt.revBuf = rt.rev && rt.dur > 0 ? this.reversedSlice(rt.buf, rt.off, rt.dur) : null;
     return rt;
+  }
+
+  equalRegions(buf, n = 64) {
+    const out = [];
+    const step = buf.duration / n;
+    for (let i = 0; i < n; i++) out.push({ s: i * step, e: (i + 1) * step });
+    out[n - 1].e = buf.duration;
+    return out;
+  }
+
+  /** Transient-based slicing (MPC Regions by threshold, simplified flux). */
+  autoRegions(buf, thrDb = -22) {
+    const sr = buf.sampleRate;
+    const hop = 256;
+    const L = buf.getChannelData(0);
+    const R = buf.numberOfChannels > 1 ? buf.getChannelData(1) : L;
+    const frames = Math.floor(L.length / hop);
+    if (frames < 8) return this.equalRegions(buf);
+    const env = new Float32Array(frames);
+    for (let f = 0; f < frames; f++) {
+      let sum = 0;
+      const a = f * hop;
+      for (let i = 0; i < hop; i += 16) { const v = (L[a + i] + R[a + i]) / 2; sum += v * v; }
+      env[f] = Math.sqrt(sum / (hop / 16));
+    }
+    const flux = new Float32Array(frames);
+    let peakFlux = 0;
+    for (let f = 1; f < frames; f++) {
+      flux[f] = Math.max(0, env[f] - env[f - 1]);
+      if (flux[f] > peakFlux) peakFlux = flux[f];
+    }
+    if (peakFlux <= 0) return this.equalRegions(buf);
+    const thr = peakFlux * Math.pow(10, thrDb / 20);
+    const minGap = Math.max(2, Math.round((0.045 * sr) / hop));
+    const bounds = [0];
+    let last = -minGap;
+    for (let f = 2; f < frames - 2; f++) {
+      if (flux[f] < thr) continue;
+      if (flux[f] < flux[f - 1] || flux[f] < flux[f + 1]) continue;
+      if (f - last < minGap) continue;
+      bounds.push(Math.max(0, (f - 2) * hop) / sr);
+      last = f;
+    }
+    bounds.push(buf.duration);
+    if (bounds.length < 3) return this.equalRegions(buf);
+    let regions = [];
+    for (let i = 0; i < bounds.length - 1; i++) regions.push({ s: bounds[i], e: bounds[i + 1] });
+    // merge micro-slivers into their successor so every region is playable
+    for (let i = 0; i < regions.length - 1; i++) {
+      if (regions[i].e - regions[i].s < 0.025) {
+        regions[i + 1].s = regions[i].s;
+        regions.splice(i, 1);
+        i--;
+      }
+    }
+    if (regions.length && regions[regions.length - 1].e - regions[regions.length - 1].s < 0.025 && regions.length > 1) {
+      regions[regions.length - 2].e = regions[regions.length - 1].e;
+      regions.pop();
+    }
+    while (regions.length > 64) {
+      let mi = 0;
+      let ml = Infinity;
+      for (let i = 0; i < regions.length; i++) {
+        const len = regions[i].e - regions[i].s;
+        if (len < ml) { ml = len; mi = i; }
+      }
+      const a = regions[mi];
+      const b = regions[Math.min(mi + 1, regions.length - 1)];
+      const merged = { s: Math.min(a.s, b.s), e: Math.max(a.e, b.e) };
+      regions.splice(Math.min(mi, regions.length - 2), 2, merged);
+    }
+    return regions.length >= 2 ? regions : this.equalRegions(buf);
+  }
+
+  initEditorSource() {
+    this.sliceBuf = this.mixBuf;
+    this.editorName = '';
+    const saved = this.session.slices.regions;
+    if (Array.isArray(saved) && saved.length) {
+      this.regions = saved.filter((r) => r.e > r.s).map((r) => ({ s: clamp(r.s, 0, this.mixBuf.duration), e: clamp(r.e, 0, this.mixBuf.duration) }));
+      if (!this.regions.length) this.regions = this.autoRegions(this.mixBuf);
+    } else {
+      this.regions = this.autoRegions(this.mixBuf);
+    }
+  }
+
+  setEditorSample(buf, name = '') {
+    this.sliceBuf = buf;
+    this.editorName = name;
+    this.regions = this.autoRegions(buf);
+    this.session.slices.regions = null;
+    this.rebuildAllPads();
+  }
+
+  autoSlice(thrDb) {
+    this.regions = this.autoRegions(this.sliceBuf, thrDb);
+    if (this.sliceBuf === this.mixBuf) this.session.slices.regions = this.regions.map((r) => ({ ...r }));
+    this.rebuildAllPads();
+  }
+
+  resetRegions() {
+    this.regions = this.autoRegions(this.sliceBuf);
+    if (this.sliceBuf === this.mixBuf) this.session.slices.regions = null;
+    this.rebuildAllPads();
+  }
+
+  setRegionBoundary(idx, which, sec) {
+    const reg = this.regions[idx];
+    if (!reg) return;
+    const prevEnd = idx > 0 ? this.regions[idx - 1].e : 0;
+    const nextStart = idx < this.regions.length - 1 ? this.regions[idx + 1].s : this.sliceBuf.duration;
+    if (which === 's') {
+      const lo = prevEnd + 0.004;
+      const hi = reg.e - 0.004;
+      if (hi > lo) reg.s = clamp(sec, lo, hi);
+    } else {
+      const lo = reg.s + 0.004;
+      const hi = nextStart - 0.004;
+      if (hi > lo) reg.e = clamp(sec, lo, hi);
+    }
+    if (this.sliceBuf === this.mixBuf) this.session.slices.regions = this.regions.map((r) => ({ ...r }));
+    this.rebuildAllPads();
   }
 
   reversedSlice(buf, off, dur) {
@@ -418,7 +547,7 @@ export class Engine {
   }
 
   setPadRev(i, rev) {
-    this.session.slices.pads[i].r = !!rev;
+    this.session.slices.pads[i].v = !!rev;
     this.rebuildPad(i);
   }
 
@@ -428,19 +557,9 @@ export class Engine {
     this.rebuildPad(i);
   }
 
-  chopIntoBank(buf, bank, name = '') {
-    const dur = buf.duration / 16;
-    for (let k = 0; k < 16; k++) {
-      const i = bank * 16 + k;
-      this.customSlice.set(i, { buf, off: k * dur, dur, name });
-      this.session.slices.pads[i].c = true;
-      this.rebuildPad(i);
-    }
-  }
-
   resetPad(i) {
     this.customSlice.delete(i);
-    this.session.slices.pads[i] = { o: i, p: 0, r: false, c: false };
+    this.session.slices.pads[i] = { g: i, p: 0, v: false, c: false };
     this.rebuildPad(i);
   }
 
@@ -600,6 +719,7 @@ export class Engine {
     this.updateAudibility();
     this.masterGain.gain.setTargetAtTime(this.session.master, this.ctx.currentTime, 0.015);
     this.applyMasterFx();
+    if (!this.sliceBuf || this.sliceBuf === this.mixBuf) this.initEditorSource();
     this.rebuildAllPads();
   }
 

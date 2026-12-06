@@ -115,6 +115,20 @@
       <button id="tglPhrase" class="fx-toggle gen-toggle" data-i18n="phraseVar">PHRASE 3+1</button>
     </div>
     <div id="slicePanel" class="slice-panel" hidden>
+      <canvas id="sliceWave" class="slice-wave"></canvas>
+      <div class="slice-readout">
+        <span id="sliceInfo">SLICE 1/64</span>
+        <span id="sliceStart">START 0</span>
+        <span id="sliceEnd">END 0</span>
+        <span id="sliceLen"></span>
+      </div>
+      <div class="slice-btnrow">
+        <button id="btnPrevSlice" class="action-btn gen-btn" data-i18n="prevSlice">◀ PREV</button>
+        <button id="btnNextSlice" class="action-btn gen-btn" data-i18n="nextSlice">NEXT ▶</button>
+        <button id="btnAutoSlice" class="action-btn gen-btn" data-i18n="autoSlice">AUTO SLICE</button>
+        <span class="gen-slider"><label for="sliceThr" data-i18n="threshold">THRESHOLD</label><input id="sliceThr" type="range" min="-40" max="-8" step="1" value="-22"><span id="thrVal" class="fx-val">-22 dB</span></span>
+        <button id="btnResetRegions" class="action-btn gen-btn" data-i18n="resetRegions">RESET REGIONS</button>
+      </div>
       <div class="slice-head">
         <div class="bank-row" id="bankRow">
           <button class="fx-toggle bank-btn on" data-bank="0">A</button>
@@ -126,7 +140,7 @@
         <span class="gen-slider"><label for="padPitch" data-i18n="pitch">PITCH</label><input id="padPitch" type="range" min="-12" max="12" step="0.5" value="0"><span id="pitchVal" class="fx-val">+0.0 st</span></span>
         <button id="btnPadRev" class="fx-toggle" data-i18n="wordRev">REV</button>
         <button id="btnPadLoad" class="action-btn gen-btn" data-i18n="loadSample">LOAD SAMPLE</button>
-        <button id="btnPadChop" class="action-btn gen-btn" data-i18n="chopFile">CHOP FILE TO BANK</button>
+        <button id="btnPadChop" class="action-btn gen-btn" data-i18n="chopFile2">CHOP FILE TO BANK</button>
         <button id="btnPadSwap" class="action-btn gen-btn" data-i18n="swap">SWAP</button>
         <button id="btnPadReset" class="action-btn gen-btn" data-i18n="resetPad">RESET PAD</button>
         <input id="padFile" type="file" accept="audio/*" hidden>

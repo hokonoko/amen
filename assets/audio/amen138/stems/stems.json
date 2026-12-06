@@ -1,0 +1,258 @@
+{
+  "title": "Amen Break (Original, 138 BPM)",
+  "artist": "user-provided",
+  "license": "see SOURCE.md",
+  "source_url": "user-provided",
+  "source_file": "amen_stereo.wav",
+  "source_note": "",
+  "sample_rate": 44100,
+  "duration_seconds": 6.967438,
+  "samples": 307264,
+  "drumsep": {
+    "model": "49469ca8 (DrumSep v1, inagoy/drumsep)",
+    "license": "MIT",
+    "raw_stems": [
+      "bombo",
+      "redoblante",
+      "platillos",
+      "toms"
+    ],
+    "alignment_lag_samples": 0,
+    "reconstruction_residual_db": -25.14
+  },
+  "snare_split": {
+    "method": "onset peak velocity, valley-to-valley region",
+    "threshold_db": -16.0,
+    "floor_db": -40.0,
+    "accent_count": 18,
+    "ghost_count": 13,
+    "events": [
+      {
+        "time": 0.0348,
+        "valley_time": 0.0,
+        "peak_db": -16.84,
+        "kind": "ghost"
+      },
+      {
+        "time": 0.4296,
+        "valley_time": 0.3731,
+        "peak_db": -6.5,
+        "kind": "accent"
+      },
+      {
+        "time": 0.7895,
+        "valley_time": 0.7414,
+        "peak_db": -12.0,
+        "kind": "accent"
+      },
+      {
+        "time": 1.0101,
+        "valley_time": 0.9715,
+        "peak_db": -12.07,
+        "kind": "accent"
+      },
+      {
+        "time": 1.3235,
+        "valley_time": 1.2758,
+        "peak_db": -4.13,
+        "kind": "accent"
+      },
+      {
+        "time": 1.6602,
+        "valley_time": 1.6464,
+        "peak_db": -15.74,
+        "kind": "accent"
+      },
+      {
+        "time": 1.7763,
+        "valley_time": 1.7542,
+        "peak_db": -10.89,
+        "kind": "accent"
+      },
+      {
+        "time": 2.1943,
+        "valley_time": 2.1398,
+        "peak_db": -3.8,
+        "kind": "accent"
+      },
+      {
+        "time": 2.5542,
+        "valley_time": 2.5197,
+        "peak_db": -14.86,
+        "kind": "accent"
+      },
+      {
+        "time": 2.7516,
+        "valley_time": 2.7105,
+        "peak_db": -16.16,
+        "kind": "ghost"
+      },
+      {
+        "time": 2.8677,
+        "valley_time": 2.8458,
+        "peak_db": -23.03,
+        "kind": "ghost"
+      },
+      {
+        "time": 2.9954,
+        "valley_time": 2.9669,
+        "peak_db": -8.22,
+        "kind": "accent"
+      },
+      {
+        "time": 3.0766,
+        "valley_time": 3.0455,
+        "peak_db": -5.21,
+        "kind": "accent"
+      },
+      {
+        "time": 3.4133,
+        "valley_time": 3.3879,
+        "peak_db": -16.21,
+        "kind": "ghost"
+      },
+      {
+        "time": 3.5294,
+        "valley_time": 3.5041,
+        "peak_db": -19.08,
+        "kind": "ghost"
+      },
+      {
+        "time": 3.959,
+        "valley_time": 3.899,
+        "peak_db": -7.97,
+        "kind": "accent"
+      },
+      {
+        "time": 4.2957,
+        "valley_time": 4.2734,
+        "peak_db": -15.88,
+        "kind": "accent"
+      },
+      {
+        "time": 4.5047,
+        "valley_time": 4.4473,
+        "peak_db": -15.9,
+        "kind": "accent"
+      },
+      {
+        "time": 4.6556,
+        "valley_time": 4.6019,
+        "peak_db": -23.04,
+        "kind": "ghost"
+      },
+      {
+        "time": 4.7137,
+        "valley_time": 4.6903,
+        "peak_db": -23.04,
+        "kind": "ghost"
+      },
+      {
+        "time": 4.853,
+        "valley_time": 4.8175,
+        "peak_db": -31.31,
+        "kind": "ghost"
+      },
+      {
+        "time": 5.0271,
+        "valley_time": 5.0098,
+        "peak_db": -3.99,
+        "kind": "accent"
+      },
+      {
+        "time": 5.3754,
+        "valley_time": 5.3335,
+        "peak_db": -17.17,
+        "kind": "ghost"
+      },
+      {
+        "time": 5.4799,
+        "valley_time": 5.4445,
+        "peak_db": -29.48,
+        "kind": "ghost"
+      },
+      {
+        "time": 5.6773,
+        "valley_time": 5.6471,
+        "peak_db": -6.63,
+        "kind": "accent"
+      },
+      {
+        "time": 5.8979,
+        "valley_time": 5.8613,
+        "peak_db": -28.86,
+        "kind": "ghost"
+      },
+      {
+        "time": 6.014,
+        "valley_time": 5.9824,
+        "peak_db": -12.13,
+        "kind": "accent"
+      },
+      {
+        "time": 6.2229,
+        "valley_time": 6.1944,
+        "peak_db": -12.24,
+        "kind": "accent"
+      },
+      {
+        "time": 6.3507,
+        "valley_time": 6.3198,
+        "peak_db": -37.24,
+        "kind": "ghost"
+      },
+      {
+        "time": 6.5248,
+        "valley_time": 6.4773,
+        "peak_db": -33.93,
+        "kind": "ghost"
+      },
+      {
+        "time": 6.757,
+        "valley_time": 6.7246,
+        "peak_db": -9.11,
+        "kind": "accent"
+      }
+    ]
+  },
+  "highpass_hz": 200.0,
+  "stems": {
+    "kick": {
+      "peak": 0.956136,
+      "peak_dbfs": -0.39,
+      "rms": 0.090153,
+      "rms_dbfs": -20.9
+    },
+    "snare": {
+      "peak": 0.649063,
+      "peak_dbfs": -3.75,
+      "rms": 0.046192,
+      "rms_dbfs": -26.71
+    },
+    "hat": {
+      "peak": 0.40157,
+      "peak_dbfs": -7.92,
+      "rms": 0.034822,
+      "rms_dbfs": -29.16
+    },
+    "ghost": {
+      "peak": 0.703429,
+      "peak_dbfs": -3.06,
+      "rms": 0.01972,
+      "rms_dbfs": -34.1
+    },
+    "toms": {
+      "peak": 0.861831,
+      "peak_dbfs": -1.29,
+      "rms": 0.028663,
+      "rms_dbfs": -30.85
+    }
+  },
+  "notes": [
+    "kick = DrumSep bombo",
+    "snare = accented hits from DrumSep redoblante",
+    "ghost = low-velocity hits from DrumSep redoblante",
+    "hat = DrumSep platillos, 200 Hz high-pass",
+    "toms is optional; it is mostly bleed on this source"
+  ]
+}

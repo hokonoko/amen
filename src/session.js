@@ -30,7 +30,7 @@ function partState(gainDb) {
 }
 
 function slicePadState() {
-  return Array.from({ length: 64 }, (_, i) => ({ o: i, p: 0, r: false, c: false }));
+  return Array.from({ length: 64 }, (_, i) => ({ g: i, p: 0, v: false, c: false }));
 }
 
 function masterFxState() {
@@ -52,7 +52,7 @@ function masterFxState() {
 export function defaultSession() {
   return {
     version: 1,
-    kit: 'amen_dayvmen_hihat',
+    kit: 'amen138',
     bpm: 180,
     swing: 0,
     loopBars: 4,
@@ -61,12 +61,12 @@ export function defaultSession() {
     masterFx: masterFxState(),
     focus: 'all',
     mode: 'parts',
-    slices: { bank: 0, pads: slicePadState() },
+    slices: { bank: 0, regions: null, pads: slicePadState() },
     parts: {
       kick: partState(0),
       snare: partState(0),
-      hat: partState(10),
-      ghost: partState(12),
+      hat: partState(3),
+      ghost: partState(6), // ghosts sit ~8 dB under the accented snare; lift them back up
     },
     pattern: Object.fromEntries(PARTS.map((p) => [p, new Array(16).fill('on')])),
     macro: {
@@ -261,14 +261,24 @@ function sanitize(input) {
   s.mode = input.mode === 'slices' ? 'slices' : 'parts';
   if (input.slices && typeof input.slices === 'object') {
     s.slices.bank = [0, 1, 2, 3].includes(input.slices.bank | 0) ? input.slices.bank | 0 : 0;
+    if (Array.isArray(input.slices.regions) && input.slices.regions.length) {
+      const regs = [];
+      for (const r of input.slices.regions.slice(0, 64)) {
+        if (!r || typeof r !== 'object') continue;
+        const s0 = num(r.s, -1, 0, 3600);
+        const e0 = num(r.e, -1, 0, 3600);
+        if (s0 >= 0 && e0 > s0 + 0.002) regs.push({ s: s0, e: e0 });
+      }
+      if (regs.length) s.slices.regions = regs;
+    }
     if (Array.isArray(input.slices.pads)) {
       for (let i = 0; i < 64; i++) {
         const src = input.slices.pads[i];
         if (!src || typeof src !== 'object') continue;
         const t = s.slices.pads[i];
-        t.o = clamp(Math.round(num(src.o, i, -1, 63)), -1, 63);
+        t.g = clamp(Math.round(num(src.g !== undefined ? src.g : src.o, i, -1, 63)), -1, 63);
         t.p = num(src.p, 0, -12, 12);
-        t.r = !!src.r;
+        t.v = !!(src.v !== undefined ? src.v : src.r);
         t.c = !!src.c;
       }
     }

@@ -35,10 +35,10 @@ test('decode clamps hostile input', () => {
   assert.equal(decoded.parts.hat.filter, 1);
 });
 
-test('defaults lift hat and ghost over the quiet source stems', () => {
+test('defaults lift hat and ghost over the source balance', () => {
   const s = defaultSession();
-  assert.equal(s.parts.hat.gainDb, 10);
-  assert.equal(s.parts.ghost.gainDb, 12);
+  assert.equal(s.parts.hat.gainDb, 3);
+  assert.equal(s.parts.ghost.gainDb, 6);
 });
 
 test('every pattern preset is a valid 4x16 grid', () => {
@@ -135,16 +135,16 @@ test('slice pads sanitize and clamp', () => {
   const d = defaultSession();
   assert.equal(d.mode, 'parts');
   assert.equal(d.slices.pads.length, 64);
-  assert.equal(d.slices.pads[17].o, 17);
+  assert.equal(d.slices.pads[17].g, 17);
   const decoded = decodeSession(encodeSession({
     mode: 'slices',
     slices: { bank: 9, pads: [{ o: 99, p: 99, r: 1, c: 1 }] },
   }));
   assert.equal(decoded.mode, 'slices');
   assert.equal(decoded.slices.bank, 0);
-  assert.equal(decoded.slices.pads[0].o, 63);
+  assert.equal(decoded.slices.pads[0].g, 63);
   assert.equal(decoded.slices.pads[0].p, 12);
-  assert.equal(decoded.slices.pads[0].r, true);
+  assert.equal(decoded.slices.pads[0].v, true);
 });
 
 test('engine and app modules parse', () => {

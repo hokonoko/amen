@@ -1,4 +1,5 @@
 shot-*.png
+model/
 __pycache__/
 *.pyc
 .DS_Store

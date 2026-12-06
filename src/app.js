@@ -19,8 +19,8 @@ const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
 const PART_META = {
   kick: { name: 'KICK', sub: 'LOW END', key: '1', color: '#ff5a1f', displayGain: 1.0 },
   snare: { name: 'SNARE', sub: 'ACCENT', key: '2', color: '#ffc400', displayGain: 1.1 },
-  hat: { name: 'HAT', sub: 'CYMBAL', key: '3', color: '#37e0c8', displayGain: 3.4 },
-  ghost: { name: 'GHOST', sub: 'VELOCITY', key: '4', color: '#7c8cff', displayGain: 5.5 },
+  hat: { name: 'HAT', sub: 'CYMBAL', key: '3', color: '#37e0c8', displayGain: 2.2 },
+  ghost: { name: 'GHOST', sub: 'VELOCITY', key: '4', color: '#7c8cff', displayGain: 1.4 },
 };
 
 const MACRO_META = [
@@ -771,9 +771,13 @@ function padNo(i) {
 
 function flashPad(i) {
   const el = padEls[i % 16];
-  if (!el) return;
-  el.classList.add('flash');
-  setTimeout(() => el.classList.remove('flash'), 130);
+  if (el) {
+    el.classList.add('flash');
+    setTimeout(() => el.classList.remove('flash'), 130);
+  }
+  flashRegion = session.slices.pads[i] ? session.slices.pads[i].g : -1;
+  flashT0 = performance.now();
+  editorDirty = true;
 }
 
 function onPadPress(i) {
@@ -813,9 +817,9 @@ function syncPadControls() {
   if (!st) return;
   $('padPitch').value = String(st.p);
   $('pitchVal').textContent = (st.p >= 0 ? '+' : '') + st.p.toFixed(1) + ' st';
-  $('btnPadRev').classList.toggle('on-rev', !!st.r);
+  $('btnPadRev').classList.toggle('on-rev', !!st.v);
   const rt = engine.padRt[selPad];
-  const nm = (rt && rt.name) || ('AMEN ' + padNo(st.o >= 0 ? st.o : selPad));
+  const nm = (rt && rt.name) || ('AMEN ' + padNo(st.g >= 0 ? st.g : selPad));
   $('padReadout').textContent = 'PAD ' + padNo(selPad) + ' · ' + nm;
 }
 
@@ -833,7 +837,8 @@ function refreshPads() {
     el.querySelector('.pad-num').textContent = padNo(i);
     el.setAttribute('aria-label', t('padAria', { n: i + 1 }));
     const rt = engine.padRt[i];
-    el.querySelector('.pad-name').textContent = rt ? (rt.name || ('AMEN ' + padNo(st.o >= 0 ? st.o : i))) : '';
+    el.querySelector('.pad-name').textContent = rt ? (rt.name || ('AMEN ' + padNo(st.g >= 0 ? st.g : i))) : '';
+    editorDirty = true;
     drawPadWave(el.querySelector('canvas'), i);
   }
 }
@@ -866,7 +871,8 @@ async function loadFileIntoPad(file, padIndex, chop) {
     const ab = await file.arrayBuffer();
     const buf = await engine.ctx.decodeAudioData(ab);
     if (chop) {
-      engine.chopIntoBank(buf, session.slices.bank, file.name);
+      engine.setEditorSample(buf, file.name);
+      editorDirty = true;
       toast(t('fileChopped', { b: 'ABCD'[session.slices.bank] }));
     } else {
       engine.loadSample(padIndex, buf, file.name);
@@ -915,7 +921,7 @@ function wireSlices() {
     markDirty();
   });
   $('btnPadRev').addEventListener('click', () => {
-    engine.setPadRev(selPad, !session.slices.pads[selPad].r);
+    engine.setPadRev(selPad, !session.slices.pads[selPad].v);
     syncPadControls();
     refreshPads();
     markDirty();
@@ -943,6 +949,187 @@ function wireSlices() {
     setStatus(t('padReset', { n: selPad + 1 }));
   });
   $('padGrid').addEventListener('dragover', (e) => e.preventDefault());
+}
+
+
+// ------------------------------------------------------- slice editor (MPC-style)
+
+let editorDirty = true;
+let editorPeaks = null;
+let flashRegion = -1;
+let flashT0 = 0;
+const FLASH_MS = 240;
+let waveDrag = null;
+
+function padOfRegion(gi) {
+  const i = session.slices.pads.findIndex((p) => p.g === gi);
+  return i >= 0 ? i : clamp(gi, 0, 63);
+}
+
+function updateSliceReadout() {
+  const buf = engine.sliceBuf;
+  const regions = engine.regions || [];
+  const gi = session.slices.pads[selPad] ? session.slices.pads[selPad].g : -1;
+  const reg = gi >= 0 ? regions[gi] : null;
+  $('sliceInfo').innerHTML = '<b>' + t('sliceWord') + ' ' + (gi >= 0 ? gi + 1 : '—') + '/' + regions.length + '</b>';
+  if (reg && buf) {
+    const sr = buf.sampleRate;
+    $('sliceStart').textContent = 'START ' + Math.round(reg.s * sr);
+    $('sliceEnd').textContent = 'END ' + Math.round(reg.e * sr);
+    $('sliceLen').textContent = Math.round((reg.e - reg.s) * sr) + ' smp · ' + (reg.e - reg.s).toFixed(2) + 's';
+  }
+}
+
+function drawEditor() {
+  const canvas = $('sliceWave');
+  const buf = engine.sliceBuf;
+  if (!canvas || !buf || !engine.ready) return;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const cssW = canvas.clientWidth || 600;
+  const W = Math.max(50, Math.round(cssW * dpr));
+  const H = Math.round(132 * dpr);
+  if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
+  const g = canvas.getContext('2d');
+  g.fillStyle = '#12161a';
+  g.fillRect(0, 0, W, H);
+  const cols = Math.max(160, Math.floor(cssW));
+  if (!editorPeaks || editorPeaks.buf !== buf || editorPeaks.cols !== cols) {
+    editorPeaks = { buf, cols, data: engine.peaksOf(buf, 0, buf.duration, cols) };
+  }
+  const { mins, maxs, n } = editorPeaks.data;
+  const dur = buf.duration;
+  const waveTop = H * 0.24;
+  const waveBot = H * 0.97;
+  const mid = (waveTop + waveBot) / 2;
+  const amp = (waveBot - waveTop) / 2;
+  const regions = engine.regions || [];
+  const gi = session.slices.pads[selPad] ? session.slices.pads[selPad].g : -1;
+  if (gi >= 0 && regions[gi]) {
+    const r = regions[gi];
+    g.fillStyle = 'rgba(255,90,31,0.16)';
+    g.fillRect((r.s / dur) * W, waveTop * 0.5, Math.max(2, ((r.e - r.s) / dur) * W), waveBot - waveTop * 0.5);
+  }
+  g.fillStyle = '#8d97a1';
+  const wpx = W / n;
+  for (let k = 0; k < n; k++) {
+    const y1 = mid - maxs[k] * amp * 0.95;
+    const y2 = mid - mins[k] * amp * 0.95;
+    g.fillRect(k * wpx, y1, Math.max(1, wpx - 0.4), Math.max(1, y2 - y1));
+  }
+  const bh = H * 0.17;
+  const by = H * 0.03;
+  g.font = Math.max(9, Math.round(H * 0.095)) + 'px "IBM Plex Mono", monospace';
+  regions.forEach((r, idx) => {
+    const x = (r.s / dur) * W;
+    const w = Math.max(2, ((r.e - r.s) / dur) * W);
+    const sel = idx === gi;
+    g.fillStyle = sel ? '#ff5a1f' : '#1d242b';
+    g.fillRect(x + 0.5, by, Math.max(1, w - 1), bh);
+    if (w > 24 * dpr) {
+      g.fillStyle = sel ? '#160702' : '#7d868f';
+      g.fillText(String(idx + 1), x + 3 * dpr, by + bh * 0.74);
+    }
+    g.strokeStyle = sel ? '#ff5a1f' : 'rgba(233,230,221,0.28)';
+    g.lineWidth = sel ? 2 : 1;
+    const bx = Math.round(x) + 0.5;
+    g.beginPath();
+    g.moveTo(bx, waveTop);
+    g.lineTo(bx, waveBot);
+    g.stroke();
+  });
+  const now = performance.now();
+  if (flashRegion >= 0 && regions[flashRegion]) {
+    const p = (now - flashT0) / FLASH_MS;
+    if (p >= 1) {
+      flashRegion = -1;
+    } else {
+      const r = regions[flashRegion];
+      const x0 = (r.s / dur) * W;
+      const x1 = x0 + ((r.e - r.s) / dur) * W;
+      const x = x0 + (x1 - x0) * p;
+      g.fillStyle = 'rgba(255,90,31,' + (0.22 * (1 - p)).toFixed(3) + ')';
+      g.fillRect(x0, waveTop, Math.max(1, x - x0), waveBot - waveTop);
+      g.fillStyle = 'rgba(255,255,255,0.95)';
+      g.fillRect(x - 1, waveTop, 2, waveBot - waveTop);
+    }
+  }
+  updateSliceReadout();
+}
+
+function waveTimeAt(e) {
+  const canvas = $('sliceWave');
+  const rect = canvas.getBoundingClientRect();
+  const x = clamp((e.clientX - rect.left) / rect.width, 0, 1);
+  return { t: x * engine.sliceBuf.duration, xPx: e.clientX - rect.left, rect };
+}
+
+function wireWave() {
+  const canvas = $('sliceWave');
+  canvas.addEventListener('pointerdown', (e) => {
+    if (!engine.ready || !engine.sliceBuf) return;
+    try { canvas.setPointerCapture(e.pointerId); } catch { /* best effort */ }
+    const { t, xPx, rect } = waveTimeAt(e);
+    const regions = engine.regions;
+    let idx = regions.findIndex((r) => t >= r.s && t < r.e);
+    if (idx < 0) {
+      let best = Infinity;
+      regions.forEach((r, i) => {
+        const d = Math.min(Math.abs(t - r.s), Math.abs(t - r.e));
+        if (d < best) { best = d; idx = i; }
+      });
+    }
+    if (idx < 0) return;
+    const r = regions[idx];
+    const dur = engine.sliceBuf.duration;
+    const xStart = (r.s / dur) * rect.width;
+    const xEnd = (r.e / dur) * rect.width;
+    selectPad(padOfRegion(idx), false);
+    refreshPads();
+    if (Math.abs(xPx - xStart) <= 8) waveDrag = { idx, which: 's' };
+    else if (Math.abs(xPx - xEnd) <= 8) waveDrag = { idx, which: 'e' };
+    else { engine.triggerPad(selPad); flashPad(selPad); }
+    editorDirty = true;
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!waveDrag) return;
+    engine.setRegionBoundary(waveDrag.idx, waveDrag.which, waveTimeAt(e).t);
+    editorDirty = true;
+    refreshPads();
+  });
+  const endDrag = () => {
+    if (!waveDrag) return;
+    waveDrag = null;
+    markDirty();
+  };
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
+
+  $('btnPrevSlice').addEventListener('click', () => stepRegion(-1));
+  $('btnNextSlice').addEventListener('click', () => stepRegion(1));
+  $('btnAutoSlice').addEventListener('click', () => {
+    engine.autoSlice(parseFloat($('sliceThr').value));
+    editorDirty = true;
+    refreshPads();
+    markDirty();
+  });
+  $('sliceThr').addEventListener('input', (e) => {
+    $('thrVal').textContent = e.target.value + ' dB';
+  });
+  $('btnResetRegions').addEventListener('click', () => {
+    engine.resetRegions();
+    editorDirty = true;
+    refreshPads();
+    markDirty();
+  });
+}
+
+function stepRegion(dir) {
+  const gi = session.slices.pads[selPad] ? session.slices.pads[selPad].g : selPad;
+  const next = clamp((gi < 0 ? selPad : gi) + dir, 0, Math.max(0, engine.regions.length - 1));
+  selectPad(padOfRegion(next), false);
+  engine.triggerPad(selPad);
+  flashPad(selPad);
+  refreshPads();
 }
 
 function wireTransport() {
@@ -1499,6 +1686,13 @@ function drawScope() {
 
 function frame() {
   drawScope();
+  if (session.mode === 'slices' && engine.ready) {
+    const now = performance.now();
+    if (editorDirty || (flashRegion >= 0 && now - flashT0 < FLASH_MS)) {
+      drawEditor();
+      editorDirty = false;
+    }
+  }
   if (isRecording && engine.rec.active) {
     const el = engine.ctx.currentTime - engine.rec.start;
     $('recTime').textContent = el.toFixed(1) + 's';
@@ -1601,6 +1795,7 @@ async function boot() {
   wireMidi();
   wireGen();
   wireSlices();
+  wireWave();
   startThrows();
   wireEngineEvents();
   setLang(getLang());
